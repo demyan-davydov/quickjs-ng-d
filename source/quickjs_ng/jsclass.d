@@ -1,8 +1,9 @@
 /// User-defined JavaScript classes backed by D class instances or D structs.
 ///
 /// Ownership: the JS object owns the D object.
-///  * `class T`: while the JS object is alive the instance is a GC root; when QuickJS finalizes
-///    the JS object the root is removed and the D GC may reclaim the instance (later).
+///  * `class T`: each JS wrapper holds the instance through a GC-scanned box in QuickJS memory;
+///    when QuickJS finalizes the wrapper the box is released and the D GC may reclaim the
+///    instance (later), once no other wrapper or D reference holds it.
 ///  * `struct T`: the instance lives in QuickJS memory (`js_malloc`, so it counts against
 ///    `setMemoryLimit`), no GC involved; QuickJS' finalizer runs its destructor and frees it,
 ///    deterministically. If `T` holds GC pointers its memory is registered with `GC.addRange`.
@@ -45,15 +46,25 @@ struct JSClass(T)
     Value constructor;
     Value prototype;
 
+    /// Whether `c` belongs to the runtime this class was registered in: class ids (and so the
+    /// opaque payloads) are per runtime, mixing runtimes would misinterpret memory.
+    private bool sameRuntime(JSContext* c) nothrow @nogc @trusted
+    {
+        auto own = constructor.contextHandle;
+        return c !is null && own !is null && JS_GetRuntime(c) == JS_GetRuntime(own);
+    }
+
     /// Creates a JS object that owns `obj` (for a struct: moved into QuickJS memory).
     Value wrap(Context ctx, T obj) @trusted
     {
+        if (!sameRuntime(ctx.handle))
+            throw new JSException("JSClass used with a context of another QuickJS runtime (or an empty one)", "TypeError");
         auto proto = JS_GetClassProto(ctx.handle, id);
         auto o = JS_NewObjectProtoClass(ctx.handle, proto, id);
         JS_FreeValue(ctx.handle, proto);
         auto v = ctx.checked(o);
         static if (is(T == class))
-            attach(v.raw, obj);
+            attach(ctx, v.raw, obj);
         else
             attachStruct(ctx, v.raw, obj);
         return v;
@@ -64,7 +75,10 @@ struct JSClass(T)
         /// Returns the D object or null if `v` is not an instance of this class.
         T tryUnwrap(Value v) nothrow @nogc @trusted // JS_GetOpaque checks the class id
         {
-            return cast(T) JS_GetOpaque(v.raw, id);
+            if (v.isException || !sameRuntime(v.contextHandle))
+                return null;
+            void* box = JS_GetOpaque(v.raw, id);
+            return box !is null ? unbox!T(box) : null;
         }
 
         /// Returns the D object or throws a JS-style TypeError.
@@ -82,6 +96,8 @@ struct JSClass(T)
         ClassRef!T tryUnwrap(Value v) nothrow @nogc @trusted // JS_GetOpaque checks the class id
         {
             ClassRef!T r;
+            if (v.isException || !sameRuntime(v.contextHandle))
+                return r;
             r.p = cast(T*) JS_GetOpaque(v.raw, id);
             if (r.p !is null)
                 r.obj = v;
@@ -122,11 +138,23 @@ struct ClassRef(T) if (is(T == struct))
     @property Value value() nothrow @nogc @safe { return obj; }
 }
 
-private void attach(T)(JSValue jsobj, T obj) nothrow @nogc
+/// Gives `jsobj` its own GC-visible box holding `obj` (freed by `classFinalizer`). A box per JS
+/// wrapper, not a GC root on `obj`: druntime's root set ignores duplicates, so wrapping the same
+/// D object twice would otherwise lose its only root when the first wrapper dies.
+private void attach(T)(ref Context ctx, JSValue jsobj, T obj) @trusted
 {
-    GC.addRoot(cast(void*) obj);
-    JS_SetOpaque(jsobj, cast(void*) obj);
+    if (obj is null)
+        throw new JSException("a class constructor returned null", "TypeError");
+    void** box = cast(void**) js_malloc(ctx.handle, (void*).sizeof);
+    if (box is null)
+        throw ctx.takeException(); // the JS object stays without opaque; its finalizer skips it
+    *box = cast(void*) obj;
+    GC.addRange(box, (void*).sizeof);
+    JS_SetOpaque(jsobj, box);
 }
+
+/// The D object held by a class wrapper's box.
+private T unbox(T)(void* box) nothrow @nogc @trusted { return cast(T) *cast(void**) box; }
 
 /// Moves `obj` into QuickJS memory owned by `jsobj` (freed by `structFinalizer`).
 private void attachStruct(T)(ref Context ctx, JSValue jsobj, ref T obj) @trusted
@@ -145,6 +173,8 @@ private void attachStruct(T)(ref Context ctx, JSValue jsobj, ref T obj) @trusted
 private Value newInstance(T)(ref Context ctx, JSContext* raw, JSValue newTarget, JSClassID id, auto ref T obj)
 {
     JSValue proto = JS_GetPropertyStr(raw, newTarget, "prototype");
+    if (JS_IsException(proto))
+        throw ctx.takeException(); // e.g. a throwing getter on new.target (re-thrown unchanged)
     if (!JS_IsObject(proto))
     {
         JS_FreeValue(raw, proto);
@@ -154,7 +184,7 @@ private Value newInstance(T)(ref Context ctx, JSContext* raw, JSValue newTarget,
     JS_FreeValue(raw, proto);
     auto v = ctx.checked(o);
     static if (is(T == class))
-        attach(v.raw, obj);
+        attach(ctx, v.raw, obj);
     else
         attachStruct(ctx, v.raw, obj);
     return v;
@@ -189,9 +219,11 @@ private extern (C) nothrow
     void classFinalizer(JSRuntime* rt, JSValue val)
     {
         JSClassID cid;
-        void* p = JS_GetAnyOpaque(val, &cid);
-        if (p !is null)
-            GC.removeRoot(p);
+        void* box = JS_GetAnyOpaque(val, &cid);
+        if (box is null)
+            return;
+        GC.removeRange(box);
+        js_free_rt(rt, box);
     }
 
     void holderFinalizer(void* opaque)
@@ -241,10 +273,10 @@ private extern (C) nothrow
                 static if (isRawMethod!(fn, T))
                 {
                     auto args = ArgBuf(ctx, argc, argv);
-                    return fn(ctx, cast(T) p, args.slice);
+                    return fn(ctx, unbox!T(p), args.slice);
                 }
                 else
-                    return invokeToJS!fn(ctx, argc, argv, cast(T) p);
+                    return invokeToJS!fn(ctx, argc, argv, unbox!T(p));
             }
             else
             {
@@ -269,7 +301,7 @@ private extern (C) nothrow
             return JS_EXCEPTION;
         return guarded(raw, (Context ctx) {
             auto args = ArgBuf(ctx, argc, argv);
-            return h.method(ctx, cast(T) p, args.slice);
+            return h.method(ctx, unbox!T(p), args.slice);
         });
     }
 
@@ -279,7 +311,7 @@ private extern (C) nothrow
         void* p = JS_GetOpaque2(raw, thisVal, h.id);
         if (p is null)
             return JS_EXCEPTION;
-        return guarded(raw, (Context ctx) => h.getter(ctx, cast(T) p));
+        return guarded(raw, (Context ctx) => h.getter(ctx, unbox!T(p)));
     }
 
     JSValue setterTramp(T)(JSContext* raw, JSValue thisVal, int argc, JSValue* argv, int magic, void* opaque)
@@ -289,7 +321,7 @@ private extern (C) nothrow
         if (p is null)
             return JS_EXCEPTION;
         return guarded(raw, (Context ctx) {
-            h.setter(ctx, cast(T) p, argc > 0 ? Value.borrow(ctx, argv[0]) : ctx.undefined());
+            h.setter(ctx, unbox!T(p), argc > 0 ? Value.borrow(ctx, argv[0]) : ctx.undefined());
             return Value.init;
         });
     }
@@ -310,6 +342,8 @@ struct ClassBuilder(T) if (is(T == class) || is(T == struct))
 
     this(Context c, const(char)[] className, CtorFn!T ctor) @trusted
     {
+        if (!c)
+            throw new JSException("operation on an empty quickjs_ng.Context");
         ctx = c;
         name = className;
         ctorFn = ctor;

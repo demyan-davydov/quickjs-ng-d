@@ -18,6 +18,7 @@ import quickjs_ng.c_api;
 import quickjs_ng.context;
 import quickjs_ng.value;
 import std.meta : staticMap;
+import std.traits : isIntegral, isFloatingPoint;
 import std.traits : Parameters, ParameterStorageClass, ParameterStorageClassTuple, ReturnType, Unqual;
 
 package:
@@ -71,6 +72,14 @@ private P argAs(P)(ref Context ctx, JSValue raw)
 {
     static if (is(P == JSStringRef))
         return JSStringRef.convert(ctx, raw); // borrowed UTF-8, no D copy
+    else static if (is(P == bool) || isIntegral!P || isFloatingPoint!P)
+    {
+        // straight from the raw argument: no Value, no refcount traffic
+        P r;
+        if (!rawTo(ctx.handle, raw, r))
+            throw ctx.takeException();
+        return r;
+    }
     else
     {
         auto v = Value.borrow(ctx, raw);

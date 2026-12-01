@@ -18,6 +18,11 @@ struct Runtime
     {
         JSRuntime* rt;
         size_t refs;
+        // The last JS exception converted to a JSException (owned reference), so that the same
+        // JS value can be re-thrown if that JSException propagates back into JS.
+        JSValue lastException;
+        ulong lastToken;
+        ulong tokenCounter;
     }
 
     private Payload* p;
@@ -46,6 +51,9 @@ struct Runtime
         }
         pl.rt = rt;
         pl.refs = 1;
+        pl.lastException = JS_UNDEFINED;
+        pl.lastToken = 0;
+        pl.tokenCounter = 0;
         JS_SetRuntimeOpaque(rt, pl); // lets native callbacks recover a Runtime handle
         r.p = pl;
         return r;
@@ -70,6 +78,7 @@ struct Runtime
     {
         if (p !is null && --p.refs == 0)
         {
+            JS_FreeValueRT(p.rt, p.lastException);
             JS_FreeRuntime(p.rt);
             free(p);
         }
@@ -81,9 +90,38 @@ struct Runtime
     /// Raw handle (borrowed; valid while any copy of this Runtime lives).
     @property JSRuntime* handle() nothrow @nogc @trusted { return p ? p.rt : null; }
 
-    /// Creates a context. Throws `JSException` if QuickJS fails (out of memory).
+    /// Keeps `ex` (an owned reference from context `c`) as the last taken exception and
+    /// returns its token (0 if this Runtime is empty: the value is then just released).
+    package ulong stashException(JSContext* c, JSValue ex) nothrow @nogc @trusted
+    {
+        if (p is null)
+        {
+            JS_FreeValue(c, ex);
+            return 0;
+        }
+        JS_FreeValueRT(p.rt, p.lastException);
+        p.lastException = ex;
+        p.lastToken = ++p.tokenCounter;
+        return p.lastToken;
+    }
+
+    /// Gives back (ownership of) the stashed exception if `token` still identifies it.
+    package bool takeStashedException(ulong token, out JSValue ex) nothrow @nogc @trusted
+    {
+        if (p is null || token == 0 || token != p.lastToken)
+            return false;
+        ex = p.lastException;
+        p.lastException = JS_UNDEFINED;
+        p.lastToken = 0;
+        return true;
+    }
+
+    /// Creates a context. Throws `JSException` if QuickJS fails (out of memory) or this
+    /// Runtime is empty.
     Context createContext() @trusted
     {
+        if (p is null)
+            throw new JSException("operation on an empty quickjs_ng.Runtime");
         auto ctx = Context.tryCreate(this);
         if (!ctx)
             throw new JSException("JS_NewContext failed");
@@ -93,19 +131,22 @@ struct Runtime
     /// Creates a context without throwing; empty (`!ctx`) on failure.
     Context tryCreateContext() nothrow @nogc @safe { return Context.tryCreate(this); }
 
-    void setMemoryLimit(size_t bytes) nothrow @nogc @trusted { JS_SetMemoryLimit(handle, bytes); }
-    void setMaxStackSize(size_t bytes) nothrow @nogc @trusted { JS_SetMaxStackSize(handle, bytes); }
-    void setGCThreshold(size_t bytes) nothrow @nogc @trusted { JS_SetGCThreshold(handle, bytes); }
-    void runGC() nothrow @nogc @trusted { JS_RunGC(handle); }
+    // On an empty Runtime the following do nothing (and isJobPending is false).
+    void setMemoryLimit(size_t bytes) nothrow @nogc @trusted { if (p) JS_SetMemoryLimit(p.rt, bytes); }
+    void setMaxStackSize(size_t bytes) nothrow @nogc @trusted { if (p) JS_SetMaxStackSize(p.rt, bytes); }
+    void setGCThreshold(size_t bytes) nothrow @nogc @trusted { if (p) JS_SetGCThreshold(p.rt, bytes); }
+    void runGC() nothrow @nogc @trusted { if (p) JS_RunGC(p.rt); }
     /// Enables QuickJS leak reports printed by JS_FreeRuntime (testing aid).
-    void setDumpFlags(ulong flags) nothrow @nogc @trusted { JS_SetDumpFlags(handle, flags); }
+    void setDumpFlags(ulong flags) nothrow @nogc @trusted { if (p) JS_SetDumpFlags(p.rt, flags); }
 
-    bool isJobPending() nothrow @nogc @trusted { return JS_IsJobPending(handle); }
+    bool isJobPending() nothrow @nogc @trusted { return p !is null && JS_IsJobPending(p.rt); }
 
     /// Runs all pending promise jobs without throwing. Returns the number executed, or -1 if a
     /// job threw: the exception is then pending in `failed` (the job's context).
     int tryExecutePendingJobs(out Context failed) nothrow @nogc @trusted
     {
+        if (p is null)
+            return 0;
         int n;
         for (;;)
         {

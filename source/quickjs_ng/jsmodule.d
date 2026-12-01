@@ -46,18 +46,11 @@ private extern (C) nothrow
             JS_FreeValue(raw, f); // the module stays registered in the context
             return m;
         }
-        catch (JSException e)
+        catch (Throwable t)
         {
-            throwJS(raw, e.jsName, e.msg);
+            throwToJS(raw, t);
             return null;
         }
-        catch (Exception e)
-        {
-            throwJS(raw, "", e.msg);
-            return null;
-        }
-        catch (Throwable e)
-            fatalError(e);
     }
 
     int nativeModuleInit(JSContext* raw, JSModuleDef* m)
@@ -78,6 +71,8 @@ private extern (C) nothrow
 /// against the importer).
 void setModuleLoader(ref Runtime rt, ModuleLoader loader) @trusted
 {
+    if (!rt)
+        throw new JSException("operation on an empty quickjs_ng.Runtime");
     auto h = new LoaderHolder;
     h.load = loader;
     GC.addRoot(cast(void*) h);
@@ -110,6 +105,8 @@ alias NativeModuleInit = void delegate(ref NativeExports exports);
 void defineNativeModule(Context ctx, scope const(char)[] name, scope const(char[])[] exportNames,
     NativeModuleInit init) @trusted
 {
+    if (!ctx)
+        throw new JSException("operation on an empty quickjs_ng.Context");
     auto zname = CStr!128(name);
     auto m = JS_NewCModule(ctx.handle, zname.ptr, &nativeModuleInit);
     if (m is null)
@@ -137,7 +134,7 @@ void defineNativeModule(Context ctx, scope const(char)[] name, scope const(char[
 /// pending exception) or it is still pending. Non-promises are returned unchanged.
 Value trySettle(Context ctx, Value p) nothrow @nogc @trusted
 {
-    if (!p.isValid || p.isException)
+    if (!ctx || !p.isValid || p.isException)
         return p;
     Context failed;
     if (ctx.runtime.tryExecutePendingJobs(failed) < 0)
@@ -180,6 +177,8 @@ Value runModule(Context ctx, scope const(char)[] code, scope const(char)[] name 
 /// Imports module `name` without throwing; returns its namespace object or an exception Value.
 Value tryImportModule(Context ctx, scope const(char)[] name) nothrow @nogc @trusted
 {
+    if (!ctx)
+        return Value.init;
     auto zname = CStr!256(name);
     return trySettle(ctx, Value.adopt(ctx, JS_LoadModule(ctx.handle, "", zname.ptr, JS_UNDEFINED)));
 }

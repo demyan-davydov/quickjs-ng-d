@@ -69,6 +69,9 @@ struct Value
 
     @property Context context() nothrow @nogc @safe { return ctx; }
 
+    /// Borrowed raw context of this Value (null if empty), without copying the Context.
+    package @property JSContext* contextHandle() nothrow @nogc @safe { return ctx.handle; }
+
     // ---- type predicates ----
 
     /// True for the result of a failed `try*` operation: the JS exception is pending in `context`.
@@ -110,27 +113,7 @@ struct Value
     bool tryTo(T)(out T result) nothrow @nogc @trusted
         if (is(T == bool) || isIntegral!T || isFloatingPoint!T)
     {
-        if (!usable)
-            return false;
-        static if (is(T == bool))
-        {
-            const r = JS_ToBool(ctx.handle, v);
-            if (r < 0) return false;
-            result = r != 0;
-        }
-        else static if (isIntegral!T)
-        {
-            long x;
-            if (JS_ToInt64Ext(ctx.handle, &x, v) < 0) return false;
-            result = cast(T) x;
-        }
-        else
-        {
-            double d;
-            if (JS_ToFloat64(ctx.handle, &d, v) < 0) return false;
-            result = cast(T) d;
-        }
-        return true;
+        return usable && rawTo(ctx.handle, v, result);
     }
 
     /// Converts to a D type using JS semantics. Throws `JSException` if the JS conversion throws.
@@ -191,12 +174,17 @@ struct Value
     }
 
     /// Element by index, without throwing or allocating: an exception Value on failure.
+    /// Indices above 2^53 are not representable as JS numbers and fail with a RangeError.
     Value tryGet(size_t i) nothrow @nogc @trusted
     {
         if (!usable)
             return this;
-        return Value.adopt(ctx, JS_GetPropertyUint32(ctx.handle, v, cast(uint) i));
+        if (i > maxSafeIndex)
+            return ctx.throwError("index is not a safe JS integer", "RangeError");
+        return Value.adopt(ctx, JS_GetPropertyInt64(ctx.handle, v, cast(long) i));
     }
+
+    private enum size_t maxSafeIndex = (1UL << 53) - 1;
 
     /// Sets a property without throwing; false on failure (exception pending in `context`).
     /// `value` is converted with `Context.tryMake` (an exception Value argument fails the set).
@@ -219,10 +207,15 @@ struct Value
     {
         if (!usable)
             return false;
+        if (i > maxSafeIndex)
+        {
+            ctx.throwError("index is not a safe JS integer", "RangeError");
+            return false;
+        }
         auto x = ctx.tryMake(value);
         if (!x.usable)
             return false;
-        return JS_SetPropertyUint32(ctx.handle, v, cast(uint) i, x.take()) >= 0;
+        return JS_SetPropertyInt64(ctx.handle, v, cast(long) i, x.take()) >= 0;
     }
 
     Value opIndex(scope const(char)[] name) @safe { return rethrown(tryGet(name)); }
@@ -321,12 +314,38 @@ struct Value
     }
 }
 
+/// Converts a borrowed raw value to bool / integral / floating point with JS semantics,
+/// without throwing; false if the conversion threw (exception pending in `c`).
+package bool rawTo(T)(JSContext* c, JSValue v, out T result) nothrow @nogc @trusted
+    if (is(T == bool) || isIntegral!T || isFloatingPoint!T)
+{
+    static if (is(T == bool))
+    {
+        const r = JS_ToBool(c, v);
+        if (r < 0) return false;
+        result = r != 0;
+    }
+    else static if (isIntegral!T)
+    {
+        long x;
+        if (JS_ToInt64Ext(c, &x, v) < 0) return false;
+        result = cast(T) x;
+    }
+    else
+    {
+        double d;
+        if (JS_ToFloat64(c, &d, v) < 0) return false;
+        result = cast(T) d;
+    }
+    return true;
+}
+
 /// Throwing side of the API: returns `r`, or throws its pending exception (or reports an empty
 /// Value). Every throwing operation is `rethrown(tryOperation(...))`.
 package Value rethrown(Value r) @trusted
 {
     if (!r.isValid)
-        throw new JSException("operation on an empty quickjs_ng.Value");
+        throw new JSException("operation on an empty quickjs_ng.Value or Context");
     if (JS_IsException(r.v))
         throw r.ctx.takeException();
     return r;
@@ -351,6 +370,12 @@ struct JSStringRef
         ctx = rhs.ctx;
         len = rhs.len;
         p = rhs.p !is null ? JS_DupCString(rhs.ctx.handle, rhs.p) : null;
+    }
+
+    /// ditto, from a const instance. The refcounts it bumps live in QuickJS, outside `rhs`.
+    this(ref return scope const JSStringRef rhs) nothrow @nogc @trusted
+    {
+        this(*cast(JSStringRef*) &rhs);
     }
 
     /// Converts a borrowed raw value; not `isValid` on failure (exception pending in `ctx`).

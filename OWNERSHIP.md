@@ -16,6 +16,15 @@ Consequences
 - JS exceptions become `JSException` (plain strings, no JS handles). Nothing unwinds through
   C frames: native callbacks convert every D `Exception` into a JS exception; a D `Error`
   (assert, range violation, ...) prints a message and aborts the process.
+- A `JSException` that propagates out of a native callback re-throws the ORIGINAL JS value
+  (same object, class, properties) when it is the last exception taken in that runtime (the
+  runtime keeps one reference to it). Otherwise, e.g. created in D, the error is rebuilt: `jsName`
+  is looked up as a global constructor (fallback `Error`), the message is kept in full.
+- Empty handles (`Runtime.init`, `Context.init`, a failed `tryCreate*`) never crash: `try*` forms
+  return an empty Value / do nothing, throwing forms throw `JSException`.
+- Values and classes are bound to their runtime: passing a Value of another runtime (as an argument,
+  property value, callback result) or using a `JSClass` with another runtime's context is rejected
+  with a TypeError. Contexts of the same runtime may share Values.
 - The `scope Value[] args` slice passed to native callbacks lives on the native stack and is
   valid only during the call: keep copies of elements (`Value v = args[0];`) or `args.dup`,
   never the slice. Write callbacks as `(Context c, Value self, scope Value[] a) => ...`.
@@ -71,6 +80,8 @@ Consequences
   D exception, and returning an exception Value (e.g. a failed `tryEval`) propagates it.
 - The throwing API is the same operations followed by `throw ctx.takeException()` on failure.
   Using an empty `Value` there throws a `JSException` (it used to be a null dereference).
+- An exception Value is a one-shot signal: once its exception was taken, throwing from it reports
+  "no pending JS exception" (or the newer pending one, if another operation failed since).
 
 ## Strings without copying (`JSStringRef`)
 - `auto s = value.toUTF8();` converts like JS `String(value)` and borrows QuickJS' UTF-8 bytes:
@@ -83,8 +94,9 @@ Consequences
 ## Classes (`quickjs_ng.jsclass`)
 - `ctx.defineClass!T(name, ctor).method(...).property(...).build("Global")` registers a JS class
   backed by a D `class T`. The class id lives in the runtime; the prototype is kept by the context.
-- The JS object owns its D instance: the instance is a GC root while the JS object lives, and the
-  root is removed by the QuickJS finalizer. Use `JSClass!T.wrap/unwrap/tryUnwrap` to cross the boundary.
+- The JS object owns its D instance: each JS wrapper keeps the instance reachable for the D GC
+  (a small box in QuickJS memory registered with `GC.addRange`, released by the QuickJS finalizer),
+  so one D object may be wrapped several times. Use `JSClass!T.wrap/unwrap/tryUnwrap` to cross the boundary.
 - D instances must not store `Value`/`Context` of the same context (invisible cycle => leak).
 - Calling a class without `new`, or a method on a foreign receiver, throws a JS `TypeError`.
 
