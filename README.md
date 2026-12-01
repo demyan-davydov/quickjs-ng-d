@@ -4,8 +4,9 @@ D binding for [QuickJS-NG](https://github.com/quickjs-ng/quickjs), a small embed
 The engine's C sources are bundled and compiled on your machine; nothing is downloaded at build time.
 
 - **Bundled engine:** QuickJS-NG **v0.18.0** (commit `d7215b0`), see [VENDOR.md](VENDOR.md)
-- **Package version:** independent semver. The tag carries the engine version as build metadata,
-  e.g. `v0.1.0+quickjs-0.18.0`. Updating the bundled engine bumps the minor version while we are `0.x`.
+- **Package version:** independent semver, plain tags (`v0.2.0`); the bundled engine version is
+  recorded here, in [VENDOR.md](VENDOR.md) and in the tag message. While we are `0.x`, breaking API
+  changes and engine updates bump the minor version. Changes: [CHANGELOG.md](CHANGELOG.md).
 - **License:** MIT (same as QuickJS-NG), see [LICENSE](LICENSE)
 
 ## Status
@@ -28,7 +29,7 @@ The engine's C sources are bundled and compiled on your machine; nothing is down
 ## Use
 
 ```sdl
-dependency "quickjs_ng" path="path/to/quickjs-ng-d"   // or version="~>0.1.0" once published
+dependency "quickjs_ng" path="path/to/quickjs-ng-d"   // or version="~>0.2.0" once published
 ```
 
 ```d
