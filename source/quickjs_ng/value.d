@@ -333,18 +333,25 @@ package Value rethrown(Value r) @trusted
 }
 
 /// UTF-8 contents of a JS value converted to a string, owned by QuickJS (see `Value.toUTF8`).
-/// No GC allocation: the bytes are released (`JS_FreeCString`) when this struct is destroyed,
-/// so it is not copyable. `s[]` is valid while `s` lives; with `-preview=dip1000` the compiler
-/// rejects keeping it longer in `@safe` code. Use `s.idup` for an independent D `string`.
-/// Native functions bound at compile time may take a `ref JSStringRef` (or `ref const`) parameter
-/// to receive a string argument without copying.
+/// No GC allocation. Reference-counted by QuickJS itself: a copy shares the same bytes (one
+/// refcount increment, no malloc) and the last copy releases them (`JS_FreeCString`).
+/// `s[]` is valid while `s` (that copy) lives; with `-preview=dip1000` the compiler rejects
+/// keeping it longer in `@safe` code. Use `s.idup` for an independent D `string`.
+/// Native functions bound at compile time may take a `JSStringRef` parameter (by value or `ref`)
+/// to receive a string argument without copying the bytes.
 struct JSStringRef
 {
     private Context ctx;
     private const(char)* p;
     private size_t len;
 
-    @disable this(this);
+    /// Copy: shares the bytes (QuickJS refcount via `JS_DupCString`) and the context.
+    this(ref return scope JSStringRef rhs) nothrow @nogc @trusted
+    {
+        ctx = rhs.ctx;
+        len = rhs.len;
+        p = rhs.p !is null ? JS_DupCString(rhs.ctx.handle, rhs.p) : null;
+    }
 
     /// Converts a borrowed raw value; not `isValid` on failure (exception pending in `ctx`).
     package static JSStringRef tryConvert(ref Context ctx, JSValue raw) nothrow @nogc @trusted
@@ -389,5 +396,7 @@ struct JSStringRef
 
     /// An independent copy in GC memory.
     string idup() const @safe { return this[].idup; }
-    // No toString: formatting functions copy their arguments; print `s[]` instead.
+
+    /// For `writeln` / `format`: writes the bytes without allocating.
+    void toString(scope void delegate(scope const(char)[]) sink) const { sink(this[]); }
 }

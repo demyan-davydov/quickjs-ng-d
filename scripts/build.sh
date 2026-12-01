@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Builds the vendored QuickJS-NG (+ ABI probe) into build/lib/libquickjs-ng.a (static)
+# Builds the vendored QuickJS-NG (+ our extensions, ABI probe) into build/lib/libquickjs-ng.a (static)
 # or build/lib/libquickjs-ng.{dylib,so} (dynamic: `build.sh dynamic`).
 # Honors CC, AR, CFLAGS, LDFLAGS. Rebuilds only if sources, flags or compiler change.
 set -eu
@@ -30,8 +30,12 @@ case "$MODE" in
   dynamic) case "$OS" in Darwin) TARGET="$OUT/libquickjs-ng.dylib" ;; *) TARGET="$OUT/libquickjs-ng.so" ;; esac ;;
 esac
 
-SOURCES="$SRC/quickjs.c $SRC/libregexp.c $SRC/libunicode.c $SRC/dtoa.c $ROOT/abi/abi_probe.c"
-HEADERS="$SRC/*.h"
+# ext/quickjs_ext.c #includes quickjs.c (adds extensions needing its private definitions),
+# so it replaces quickjs.c here and quickjs.c is a dependency like the headers.
+SOURCES="$ROOT/ext/quickjs_ext.c $SRC/libregexp.c $SRC/libunicode.c $SRC/dtoa.c $ROOT/abi/abi_probe.c"
+HEADERS="$SRC/*.h $SRC/quickjs.c"
+OBJECTS=""
+for s in $SOURCES; do OBJECTS="$OBJECTS $OBJ/$(basename "$s" .c).o"; done
 STAMP="$OBJ/flags.stamp"
 mkdir -p "$OUT" "$OBJ"
 
@@ -64,12 +68,15 @@ if [ $NEED_LINK = 1 ]; then
   rm -f "$TARGET"
   if [ "$MODE" = static ]; then
     echo "AR  $(basename "$TARGET")"
-    "$AR" rcs "$TARGET" "$OBJ"/*.o
+    # shellcheck disable=SC2086
+    "$AR" rcs "$TARGET" $OBJECTS
   else
     echo "LD  $(basename "$TARGET")"
     case "$OS" in
-      Darwin) "$CC" -dynamiclib -install_name "@rpath/$(basename "$TARGET")" -o "$TARGET" "$OBJ"/*.o -lm ${LDFLAGS:-} ;;
-      *) "$CC" -shared -o "$TARGET" "$OBJ"/*.o -lm -ldl -lpthread ${LDFLAGS:-} ;;
+      # shellcheck disable=SC2086
+      Darwin) "$CC" -dynamiclib -install_name "@rpath/$(basename "$TARGET")" -o "$TARGET" $OBJECTS -lm ${LDFLAGS:-} ;;
+      # shellcheck disable=SC2086
+      *) "$CC" -shared -o "$TARGET" $OBJECTS -lm -ldl -lpthread ${LDFLAGS:-} ;;
     esac
   fi
 fi

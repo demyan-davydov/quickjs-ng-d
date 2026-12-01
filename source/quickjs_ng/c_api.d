@@ -283,6 +283,9 @@ JSValue JS_ToPropertyKey(JSContext* ctx, JSValue val);
 const(char)* JS_ToCStringLen2(JSContext* ctx, size_t* plen, JSValue val1, bool cesu8);
 const(ushort)* JS_ToCStringLenUTF16(JSContext* ctx, size_t* plen, JSValue val1);
 void JS_FreeCString(JSContext* ctx, const(char)* ptr);
+/// quickjs_ng extension (ext/quickjs_ext.c, not in upstream QuickJS-NG): adds a reference to a C
+/// string from JS_ToCStringLen*; each reference is released by its own JS_FreeCString.
+const(char)* JS_DupCString(JSContext* ctx, const(char)* ptr);
 void JS_FreeCStringRT(JSRuntime* rt, const(char)* ptr);
 void JS_FreeCStringUTF16(JSContext* ctx, const(ushort)* ptr);
 void JS_FreeCStringRT_UTF16(JSRuntime* rt, const(ushort)* ptr);

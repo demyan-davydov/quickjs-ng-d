@@ -10,7 +10,7 @@
 ///  * typed: any parameter list, optionally starting with `Context` (and, for methods, then the
 ///           receiver `T self`); the remaining parameters are the JS arguments, converted with
 ///           `Value.to!P` (a `Value` parameter receives the argument as is; a missing argument
-///           is `undefined`; a `ref JSStringRef` parameter receives the string without copying).
+///           is `undefined`; a `JSStringRef` parameter receives the string without copying it).
 ///           The result goes through `Context.make` (`void` => `undefined`).
 module quickjs_ng.native;
 
@@ -18,8 +18,7 @@ import quickjs_ng.c_api;
 import quickjs_ng.context;
 import quickjs_ng.value;
 import std.meta : staticMap;
-import std.traits : Parameters, ParameterIdentifierTuple, ParameterStorageClass,
-    ParameterStorageClassTuple, ReturnType, Unqual;
+import std.traits : Parameters, ReturnType, Unqual;
 
 package:
 
@@ -73,11 +72,6 @@ auto invokeTyped(alias fn, Self...)(ref Context ctx, int argc, JSValue* argv, Se
 {
     alias P = Parameters!fn;
     enum first = (takesContext!fn ? 1 : 0) + Self.length;
-    static foreach (i; first .. P.length)
-        static assert(!is(Unqual!(P[i]) == JSStringRef)
-            || (ParameterStorageClassTuple!fn[i] & ParameterStorageClass.ref_),
-            "quickjs: take JSStringRef by `ref` (it is not copyable): parameter `"
-            ~ ParameterIdentifierTuple!fn[i] ~ "` of `" ~ __traits(identifier, fn) ~ "`");
     alias JSP = staticMap!(Unqual, P[first .. $]); // `ref const JSStringRef` => mutable local
     JSP vals;
     static foreach (i; 0 .. JSP.length)

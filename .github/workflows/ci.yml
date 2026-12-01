@@ -22,10 +22,18 @@ jobs:
       - uses: dlang-community/setup-dlang@v2
         with:
           compiler: ${{ matrix.compiler }}
+      # JS_DUMP_LEAKS (set by tests) only prints leak reports, it does not fail the process:
+      # fail the step when QuickJS printed one.
       - name: Unit tests (builds vendored QuickJS-NG, runs binding + high-level tests)
-        run: dub test --compiler=ldc2
+        shell: bash
+        run: |
+          dub test --compiler=ldc2 2>&1 | tee test.log
+          if grep -q "leaks:" test.log; then echo "::error::QuickJS reported leaks"; exit 1; fi
       - name: Unit tests with -preview=dip1000 (scope checks in @safe code)
-        run: dub test --compiler=ldc2 --build=unittest-dip1000
+        shell: bash
+        run: |
+          dub test --compiler=ldc2 --build=unittest-dip1000 2>&1 | tee test.log
+          if grep -q "leaks:" test.log; then echo "::error::QuickJS reported leaks"; exit 1; fi
       - name: Example
         working-directory: examples/hello
         run: dub run --compiler=ldc2
@@ -40,7 +48,11 @@ jobs:
         with:
           compiler: ldc-latest
       - name: Unit tests
-        run: dub test --compiler=ldc2
+        shell: pwsh
+        run: |
+          dub test --compiler=ldc2 2>&1 | Tee-Object -FilePath test.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Select-String -Path test.log -Pattern "leaks:" -Quiet) { Write-Output "::error::QuickJS reported leaks"; exit 1 }
       - name: Example
         working-directory: examples/hello
         run: dub run --compiler=ldc2

@@ -56,9 +56,10 @@ unittest // compile-time bound functions receive strings by `ref JSStringRef` wi
         assert(ctx.eval("utf8Length(12345)").to!int == 5);       // converted with String()
         assert(ctx.eval("utf8Length()").to!int == "undefined".length);
 
-        // by-value JSStringRef parameters are rejected at compile time with a clear message
+        // by-value JSStringRef parameters work too (a copy is a refcount increment)
         static size_t byValue(JSStringRef s) { return s.length; }
-        static assert(!__traits(compiles, ctx.setGlobalFunction!byValue("byValue")));
+        ctx.setGlobalFunction!byValue("byValue");
+        assert(ctx.eval("byValue('привет') + byValue('abc')").to!int == 15);
 
         ctx.eval("0");
         const before = GC.allocatedInCurrentThread;
@@ -69,6 +70,40 @@ unittest // compile-time bound functions receive strings by `ref JSStringRef` wi
         }
         assert(GC.allocatedInCurrentThread == before);
         assert(n.to!int == 13_000);
+    }
+}
+
+unittest // copies share the bytes via QuickJS' refcount; every reference is released exactly once
+{
+    import std.format : format;
+    auto rt = Runtime.create();
+    rt.setDumpFlags(JS_DUMP_LEAKS); // a missed release aborts at JS_FreeRuntime; a double one crashes
+    {
+        auto ctx = rt.createContext();
+        foreach (src; ["'ascii only'", "'не ascii'", "String(12345)", "'x'.repeat(5000)"])
+        {
+            JSStringRef outer;
+            {
+                auto s = ctx.eval(src).toUTF8();
+                auto c1 = s;          // copy constructor
+                JSStringRef c2;
+                c2 = c1;              // assignment
+                assert(c1[].ptr is s[].ptr && c2[].ptr is s[].ptr); // same bytes, no copy
+                outer = s;            // outlives the original
+            }
+            ctx.runtime.runGC();
+            assert(outer.isValid && outer == ctx.eval(src).to!string);
+        }
+        // formatting copies its arguments: now fine
+        auto s = ctx.eval("'мир'").toUTF8();
+        assert(format("hello, %s!", s) == "hello, мир!");
+        // the copy keeps the context alive
+        JSStringRef kept2;
+        {
+            auto ctx2 = rt.createContext();
+            kept2 = ctx2.eval("'from ctx2'").toUTF8();
+        }
+        assert(kept2 == "from ctx2");
     }
 }
 

@@ -29,7 +29,8 @@ Consequences
   derived from it from one thread at a time.
 - Do not store `Value`/`Context` in GC-managed class fields unless you destroy them explicitly:
   GC finalizer timing/thread is unspecified. Prefer stack/struct ownership or `destroy()`.
-- Leak check: `runtime.setDumpFlags(JS_DUMP_LEAKS)` makes `JS_FreeRuntime` report (and abort on) leaks; used in tests.
+- Leak check: `runtime.setDumpFlags(JS_DUMP_LEAKS)` makes `JS_FreeRuntime` print leaked objects and
+  strings (it does not fail the process); used in tests, and CI fails when such a report appears.
 
 ## @safe and dip1000
 - The high-level API (`Runtime`, `Context`, `Value`, classes, modules) is callable from `@safe`
@@ -50,7 +51,7 @@ Consequences
 - Typed shape: e.g. `int add(int a, int b)`, `double norm2(Vec self)`, `void setX(Vec self, double x)`,
   `Vec make(double x, double y)`; an optional leading `Context` parameter. JS arguments are converted
   with `Value.to!P` (missing ones are `undefined`; a `Value` parameter gets the argument as is;
-  a `ref JSStringRef` / `ref const JSStringRef` parameter gets the string without copying),
+  a `JSStringRef` parameter, by value or `ref`, gets the string without copying its bytes),
   the result with `Context.make` (`void` => `undefined`). The JS `length` defaults to the typed arity.
 - For classes the class id travels in the C function's `magic`; calling a `build!ctor` constructor
   without `new` is rejected by QuickJS with a `TypeError`.
@@ -73,10 +74,11 @@ Consequences
 
 ## Strings without copying (`JSStringRef`)
 - `auto s = value.toUTF8();` converts like JS `String(value)` and borrows QuickJS' UTF-8 bytes:
-  `s[]` is a `const(char)[]`, `s.ptr` is NUL-terminated, `s.idup` makes a GC copy. The bytes are
-  freed (`JS_FreeCString`) when `s` is destroyed; `s` keeps its context alive and is not copyable.
-- `s[]` is valid only while `s` lives. With `-preview=dip1000`, `@safe` code cannot let it escape.
-- Formatting functions copy their arguments, so print `s[]`, not `s`.
+  `s[]` is a `const(char)[]`, `s.ptr` is NUL-terminated, `s.idup` makes a GC copy.
+- Copies share the bytes through QuickJS' own refcount (`JS_DupCString`, one increment, no malloc);
+  the last copy releases them (`JS_FreeCString`). Each copy keeps its context alive.
+  `writeln(s)` / `format("%s", s)` work.
+- `s[]` is valid only while that copy lives. With `-preview=dip1000`, `@safe` code cannot let it escape.
 
 ## Classes (`quickjs_ng.jsclass`)
 - `ctx.defineClass!T(name, ctor).method(...).property(...).build("Global")` registers a JS class

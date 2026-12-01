@@ -1,4 +1,4 @@
-# Builds the vendored QuickJS-NG (+ ABI probe) into build\lib\quickjs-ng.lib with MSVC (cl/lib).
+# Builds the vendored QuickJS-NG (+ our extensions, ABI probe) into build\lib\quickjs-ng.lib with MSVC (cl/lib).
 # Run from a Developer PowerShell / after vcvars64. Honors $env:CFLAGS. Compiled with /MT to match
 # LDC's default static CRT; verified in CI on windows-latest (x86_64, MSVC).
 param([string]$Mode = "static")
@@ -21,7 +21,10 @@ $Flags = @("/nologo", "/O2", "/std:c11", "/experimental:c11atomics", "/J", "/MT"
            "/I$Src")
 if ($env:CFLAGS) { $Flags += $env:CFLAGS -split " " }
 
-$Sources = @("$Src\quickjs.c", "$Src\libregexp.c", "$Src\libunicode.c", "$Src\dtoa.c", "$Root\abi\abi_probe.c")
+# ext\quickjs_ext.c #includes quickjs.c (adds extensions needing its private definitions),
+# so it replaces quickjs.c here and quickjs.c is a dependency like the headers.
+$Sources = @("$Root\ext\quickjs_ext.c", "$Src\libregexp.c", "$Src\libunicode.c", "$Src\dtoa.c", "$Root\abi\abi_probe.c")
+$Objects = $Sources | ForEach-Object { Join-Path $Obj ([IO.Path]::GetFileNameWithoutExtension($_) + ".obj") }
 $Target  = Join-Path $Out "quickjs-ng.lib"
 $Stamp   = Join-Path $Obj "flags.stamp"
 # cl.exe prints its banner to stderr; read it through cmd so $ErrorActionPreference=Stop is not triggered
@@ -32,7 +35,7 @@ if (-not (Test-Path $Stamp) -or (Get-Content $Stamp -Raw) -ne $NewStamp) {
     Set-Content $Stamp $NewStamp -NoNewline
 }
 
-$Headers = Get-ChildItem "$Src\*.h"
+$Headers = @(Get-ChildItem "$Src\*.h") + @(Get-Item "$Src\quickjs.c")
 $NeedLink = -not (Test-Path $Target)
 foreach ($s in $Sources) {
     $o = Join-Path $Obj ([IO.Path]::GetFileNameWithoutExtension($s) + ".obj")
@@ -51,6 +54,6 @@ foreach ($s in $Sources) {
 if ($NeedLink) {
     Write-Host "LIB quickjs-ng.lib"
     Remove-Item $Target -ErrorAction SilentlyContinue
-    & lib.exe /nologo "/OUT:$Target" (Get-ChildItem "$Obj\*.obj" | ForEach-Object FullName)
+    & lib.exe /nologo "/OUT:$Target" @Objects
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
