@@ -6,8 +6,8 @@ import quickjs_ng.context;
 import quickjs_ng.exception;
 import quickjs_ng.runtime;
 import quickjs_ng.value;
+import quickjs_ng.util;
 import core.memory : GC;
-import std.string : toStringz;
 
 /// Returns the source of module `name` (already normalized), or null if it does not exist.
 alias ModuleLoader = string delegate(string name);
@@ -37,7 +37,7 @@ private extern (C) nothrow
                 JS_ThrowReferenceError(raw, "could not load module '%s'", moduleName);
                 return null;
             }
-            auto buf = src ~ '\0';
+            auto buf = CStr!1024(src);
             JSValue f = JS_Eval(raw, buf.ptr, src.length, moduleName,
                 JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
             if (JS_IsException(f))
@@ -46,11 +46,18 @@ private extern (C) nothrow
             JS_FreeValue(raw, f); // the module stays registered in the context
             return m;
         }
-        catch (Throwable e)
+        catch (JSException e)
         {
-            try { throwJS(raw, "", e.msg); } catch (Throwable) {}
+            throwJS(raw, e.jsName, e.msg);
             return null;
         }
+        catch (Exception e)
+        {
+            throwJS(raw, "", e.msg);
+            return null;
+        }
+        catch (Throwable e)
+            fatalError(e);
     }
 
     int nativeModuleInit(JSContext* raw, JSModuleDef* m)
@@ -86,10 +93,11 @@ struct NativeExports
 
     @property Context context() { return ctx; }
 
-    void set(T)(string name, auto ref T value)
+    void set(T)(scope const(char)[] name, auto ref T value)
     {
         auto v = ctx.make(value);
-        if (JS_SetModuleExport(ctx.handle, m, name.toStringz, v.take()) < 0)
+        auto zn = CStr!128(name);
+        if (JS_SetModuleExport(ctx.handle, m, zn.ptr, v.take()) < 0)
             throw ctx.takeException();
     }
 }
@@ -99,17 +107,22 @@ alias NativeModuleInit = void delegate(ref NativeExports exports);
 /// Registers a module implemented in D. `exportNames` must list every export that `init`
 /// sets; `init` runs lazily when the module is first instantiated by an import.
 /// Note: a module is registered per context.
-void defineNativeModule(Context ctx, string name, string[] exportNames, NativeModuleInit init)
+void defineNativeModule(Context ctx, scope const(char)[] name, scope const(char[])[] exportNames,
+    NativeModuleInit init)
 {
-    auto m = JS_NewCModule(ctx.handle, name.toStringz, &nativeModuleInit);
+    auto zname = CStr!128(name);
+    auto m = JS_NewCModule(ctx.handle, zname.ptr, &nativeModuleInit);
     if (m is null)
         throw ctx.takeException();
     foreach (e; exportNames)
-        if (JS_AddModuleExport(ctx.handle, m, e.toStringz) < 0)
+    {
+        auto ze = CStr!128(e);
+        if (JS_AddModuleExport(ctx.handle, m, ze.ptr) < 0)
             throw ctx.takeException();
+    }
     // The init delegate lives in a closure stored as the module's private value, so its
     // lifetime is that of the module (no global registry, no manual cleanup).
-    auto f = ctx.newFunction("init", 1, (Context c, Value self, Value[] a) {
+    auto f = ctx.newFunction("init", 1, (Context c, Value self, scope Value[] a) {
         NativeExports ex;
         ex.ctx = c;
         ex.m = cast(JSModuleDef*) a[0].to!long;
@@ -143,14 +156,15 @@ Value settle(Context ctx, Value p)
 }
 
 /// Evaluates module source and waits for its completion; throws if it failed.
-Value runModule(Context ctx, string code, string name = "<module>")
+Value runModule(Context ctx, scope const(char)[] code, scope const(char)[] name = "<module>")
 {
     return settle(ctx, ctx.evalModule(code, name));
 }
 
 /// Imports module `name` (via the loader or a native module) and returns its namespace object.
-Value importModule(Context ctx, string name)
+Value importModule(Context ctx, scope const(char)[] name)
 {
-    auto p = ctx.checked(JS_LoadModule(ctx.handle, "", name.toStringz, JS_UNDEFINED));
+    auto zname = CStr!256(name);
+    auto p = ctx.checked(JS_LoadModule(ctx.handle, "", zname.ptr, JS_UNDEFINED));
     return settle(ctx, p);
 }

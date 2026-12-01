@@ -13,8 +13,14 @@ Consequences
   `value.take()` gives the owned reference back to C and empties the Value.
 - `Value.raw` / `Context.handle` / `Runtime.handle` are borrowed: do not free them, do not
   keep them past the owning D object.
-- JS exceptions become `JSException` (plain strings, no JS handles). Errors never escape
-  through C frames: native callbacks catch every D `Throwable` and convert it into a JS exception.
+- JS exceptions become `JSException` (plain strings, no JS handles). Nothing unwinds through
+  C frames: native callbacks convert every D `Exception` into a JS exception; a D `Error`
+  (assert, range violation, ...) prints a message and aborts the process.
+- The `Value[] args` slice passed to native callbacks lives on the native stack and is valid
+  only during the call: keep copies of elements (`Value v = args[0];`), never the slice.
+- Calls, `eval`, property access and native-callback arguments do not allocate GC memory
+  (temporary C strings and >8 arguments use inline buffers or malloc). Remaining GC use:
+  `JSException`, `to!string`, delegates/holders of native functions and D class instances.
 - Cycles QuickJS cannot see leak: do not capture a `Context`/`Value` of context X in a delegate
   registered as a function in X. Use the `Context` argument passed to the delegate instead.
 - Threads: QuickJS is not thread-safe. Refcounts here are non-atomic: use a runtime and everything

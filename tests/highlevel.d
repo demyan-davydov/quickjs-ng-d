@@ -126,3 +126,52 @@ unittest // memory limit surfaces as exception
     auto ctx = rt.createContext();
     assertThrown!JSException(ctx.eval(`var a = []; for (;;) a.push(new Array(1000).fill(1));`));
 }
+
+unittest // no-GC paths: >8 native args (malloc), long source (>1 KiB), long property names
+{
+    auto rt = Runtime.create();
+    rt.setDumpFlags(JS_DUMP_LEAKS);
+    {
+        auto ctx = rt.createContext();
+        ctx.setGlobalFunction("sum", 0, (Context c, Value self, scope Value[] a) {
+            long s;
+            foreach (ref v; a)
+                s += v.to!long;
+            return c.make(s);
+        });
+        assert(ctx.eval("sum(1,2,3)").to!int == 6);
+        assert(ctx.eval("sum(1,2,3,4,5,6,7,8,9,10,11,12)").to!int == 78);
+
+        string code = "var big = 0;";
+        foreach (i; 0 .. 200)
+            code ~= " big += 1;";
+        assert(code.length > 1024);
+        ctx.eval(code);
+        assert(ctx.globalObject()["big"].to!int == 200);
+
+        char[300] longName = 'k';
+        auto o = ctx.newObject();
+        o[longName[]] = 7;
+        assert(o[longName[]].to!int == 7);
+        assert(ctx.make(longName[0 .. 3]).to!string == "kkk"); // mutable char[] -> JS string
+    }
+}
+
+unittest // the ownership core is statically @nogc nothrow
+{
+    static void core_(ref Context ctx, ref Value v, ref Runtime rt) @nogc nothrow
+    {
+        Value copy = v;
+        auto u = ctx.undefined();
+        auto g = ctx.globalObject();
+        assert(copy.isValid && u.isUndefined && g.isObject && !v.isFunction && !v.isPromise);
+        auto raw = copy.take();
+        JS_FreeValue(ctx.handle, raw);
+        rt.setGCThreshold(1 << 20);
+        cast(void) rt.isJobPending;
+    }
+    auto rt = Runtime.create();
+    auto ctx = rt.createContext();
+    auto v = ctx.eval("({})");
+    core_(ctx, v, rt);
+}

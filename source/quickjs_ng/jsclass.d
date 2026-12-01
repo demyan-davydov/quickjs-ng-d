@@ -10,11 +10,12 @@ import quickjs_ng.c_api;
 import quickjs_ng.context;
 import quickjs_ng.exception;
 import quickjs_ng.value;
+import quickjs_ng.util;
 import core.memory : GC;
-import std.string : toStringz;
 
-alias CtorFn(T) = T delegate(Context ctx, Value[] args);
-alias MethodFn(T) = Value delegate(Context ctx, T self, Value[] args);
+/// `args` is valid only during the call (see `NativeFunction`).
+alias CtorFn(T) = T delegate(Context ctx, scope Value[] args);
+alias MethodFn(T) = Value delegate(Context ctx, T self, scope Value[] args);
 alias GetterFn(T) = Value delegate(Context ctx, T self);
 alias SetterFn(T) = void delegate(Context ctx, T self, Value value);
 
@@ -46,7 +47,7 @@ struct JSClass(T)
     }
 
     /// Returns the D object or null if `v` is not an instance of this class.
-    T tryUnwrap(Value v) nothrow
+    T tryUnwrap(Value v) nothrow @nogc
     {
         return cast(T) JS_GetOpaque(v.raw, id);
     }
@@ -61,7 +62,7 @@ struct JSClass(T)
     }
 }
 
-private void attach(T)(JSValue jsobj, T obj) nothrow
+private void attach(T)(JSValue jsobj, T obj) nothrow @nogc
 {
     GC.addRoot(cast(void*) obj);
     JS_SetOpaque(jsobj, cast(void*) obj);
@@ -90,7 +91,8 @@ private extern (C) nothrow
                 throw new JSException("class constructor cannot be invoked without 'new'", "TypeError");
             if (h.ctor is null)
                 throw new JSException("this class cannot be constructed from JS", "TypeError");
-            T obj = h.ctor(ctx, makeArgs(ctx, argc, argv));
+            auto args = ArgBuf(ctx, argc, argv);
+            T obj = h.ctor(ctx, args.slice);
             JSValue proto = JS_GetPropertyStr(raw, newTarget, "prototype");
             if (!JS_IsObject(proto))
             {
@@ -111,7 +113,10 @@ private extern (C) nothrow
         void* p = JS_GetOpaque2(raw, thisVal, h.id); // throws TypeError itself on mismatch
         if (p is null)
             return JS_EXCEPTION;
-        return guarded(raw, (Context ctx) => h.method(ctx, cast(T) p, makeArgs(ctx, argc, argv)));
+        return guarded(raw, (Context ctx) {
+            auto args = ArgBuf(ctx, argc, argv);
+            return h.method(ctx, cast(T) p, args.slice);
+        });
     }
 
     JSValue getterTramp(T)(JSContext* raw, JSValue thisVal, int argc, JSValue* argv, int magic, void* opaque)
@@ -137,23 +142,26 @@ private extern (C) nothrow
 }
 
 /// Fluent builder: `ctx.defineClass!Point("Point", ctor).method(...).property(...).build("Point")`.
-final class ClassBuilder(T) if (is(T == class))
+/// A plain struct (no GC allocation); use it as a temporary chain or as a local variable.
+struct ClassBuilder(T) if (is(T == class))
 {
     private Context ctx;
-    private string name;
+    private const(char)[] name;
     private JSClassID id;
     private Value proto;
     private CtorFn!T ctorFn;
 
-    this(Context c, string className, CtorFn!T ctor)
+    @disable this(this);
+
+    this(Context c, const(char)[] className, CtorFn!T ctor)
     {
         ctx = c;
         name = className;
         ctorFn = ctor;
         JS_NewClassID(ctx.runtime.handle, &id);
-        auto cname = name.toStringz;
+        auto cname = CStr!128(name); // JS_NewClass copies it into an atom
         JSClassDef def;
-        def.class_name = cname;
+        def.class_name = cname.ptr;
         def.finalizer = &classFinalizer;
         if (JS_NewClass(ctx.runtime.handle, id, &def) < 0)
             throw ctx.takeException();
@@ -162,10 +170,11 @@ final class ClassBuilder(T) if (is(T == class))
         JS_SetClassProto(ctx.handle, id, JS_DupValue(ctx.handle, proto.raw));
     }
 
-    private Value closure(string n, int nargs, Holder!T h, JSCClosure fn)
+    private Value closure(scope const(char)[] n, int nargs, Holder!T h, JSCClosure fn)
     {
         GC.addRoot(cast(void*) h);
-        auto f = JS_NewCClosure(ctx.handle, fn, n.toStringz, &holderFinalizer, nargs, 0, cast(void*) h);
+        auto zn = CStr!128(n);
+        auto f = JS_NewCClosure(ctx.handle, fn, zn.ptr, &holderFinalizer, nargs, 0, cast(void*) h);
         if (JS_IsException(f))
         {
             GC.removeRoot(cast(void*) h);
@@ -174,7 +183,7 @@ final class ClassBuilder(T) if (is(T == class))
         return Value.adopt(ctx, f);
     }
 
-    ClassBuilder method(string n, int nargs, MethodFn!T fn)
+    ref ClassBuilder method(scope const(char)[] n, int nargs, MethodFn!T fn) return
     {
         auto h = new Holder!T;
         h.id = id;
@@ -184,7 +193,7 @@ final class ClassBuilder(T) if (is(T == class))
     }
 
     /// Accessor property; pass `null` as setter for read-only.
-    ClassBuilder property(string n, GetterFn!T getter, SetterFn!T setter = null)
+    ref ClassBuilder property(scope const(char)[] n, GetterFn!T getter, SetterFn!T setter = null) return
     {
         auto gh = new Holder!T;
         gh.id = id;
@@ -200,7 +209,9 @@ final class ClassBuilder(T) if (is(T == class))
         }
         else
             s = ctx.undefined();
-        const atom = JS_NewAtom(ctx.handle, n.toStringz);
+        const atom = JS_NewAtomLen(ctx.handle, n.ptr, n.length);
+        if (atom == 0)
+            throw ctx.takeException();
         scope (exit) JS_FreeAtom(ctx.handle, atom);
         // getter/setter are consumed by the call
         if (JS_DefinePropertyGetSet(ctx.handle, proto.raw, atom, g.take(), s.take(),
@@ -210,7 +221,7 @@ final class ClassBuilder(T) if (is(T == class))
     }
 
     /// Creates the constructor function; optionally defines it as a global.
-    JSClass!T build(string globalName = null)
+    JSClass!T build(scope const(char)[] globalName = null)
     {
         auto h = new Holder!T;
         h.id = id;
@@ -225,7 +236,8 @@ final class ClassBuilder(T) if (is(T == class))
     }
 }
 
-ClassBuilder!T defineClass(T)(Context ctx, string name, CtorFn!T ctor = null)
+/// `name` must stay valid until `build()` (string literals and `string`s always do).
+ClassBuilder!T defineClass(T)(Context ctx, const(char)[] name, CtorFn!T ctor = null)
 {
-    return new ClassBuilder!T(ctx, name, ctor);
+    return ClassBuilder!T(ctx, name, ctor);
 }

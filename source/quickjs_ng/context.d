@@ -9,11 +9,15 @@ import quickjs_ng.c_api;
 import quickjs_ng.exception;
 import quickjs_ng.runtime;
 import quickjs_ng.value;
+import quickjs_ng.util;
+import core.stdc.stdlib : calloc, free;
+import core.exception : onOutOfMemoryError;
 import std.traits : isIntegral, isFloatingPoint, isSomeString, isArray;
-import std.string : toStringz;
 
 /// Signature of D functions callable from JavaScript.
-alias NativeFunction = Value delegate(Context ctx, Value thisVal, Value[] args);
+/// `args` is valid only during the call (it lives on the native stack): copy the elements
+/// you want to keep (`Value v = args[0];`), never the slice itself.
+alias NativeFunction = Value delegate(Context ctx, Value thisVal, scope Value[] args);
 
 struct Context
 {
@@ -54,36 +58,40 @@ struct Context
 
     /// Raw handle (borrowed).
     @property JSContext* handle() nothrow @nogc { return c; }
-    @property Runtime runtime() { return rt; }
+    @property Runtime runtime() nothrow @nogc { return rt; }
 
     // ---- evaluation ----
 
     /// Evaluates a script. Throws `JSException` on a JS exception.
-    Value eval(string code, string filename = "<eval>", int flags = JS_EVAL_TYPE_GLOBAL)
+    Value eval(scope const(char)[] code, scope const(char)[] filename = "<eval>",
+        int flags = JS_EVAL_TYPE_GLOBAL)
     {
-        auto buf = code ~ '\0'; // JS_Eval needs a NUL-terminated buffer
-        return checked(JS_Eval(c, buf.ptr, code.length, filename.toStringz, flags));
+        // JS_Eval needs a NUL-terminated buffer: inline for short code, malloc otherwise.
+        auto buf = CStr!1024(code);
+        auto fn = CStr!256(filename);
+        return checked(JS_Eval(c, buf.ptr, code.length, fn.ptr, flags));
     }
 
     /// Evaluates ES module code (returns the module's completion promise/value).
-    Value evalModule(string code, string filename = "<module>")
+    Value evalModule(scope const(char)[] code, scope const(char)[] filename = "<module>")
     {
         return eval(code, filename, JS_EVAL_TYPE_MODULE);
     }
 
-    Value parseJSON(string json, string filename = "<json>")
+    Value parseJSON(scope const(char)[] json, scope const(char)[] filename = "<json>")
     {
-        auto buf = json ~ '\0';
-        return checked(JS_ParseJSON(c, buf.ptr, json.length, filename.toStringz));
+        auto buf = CStr!1024(json);
+        auto fn = CStr!256(filename);
+        return checked(JS_ParseJSON(c, buf.ptr, json.length, fn.ptr));
     }
 
     // ---- value construction ----
 
-    Value globalObject() { return Value.adopt(this, JS_GetGlobalObject(c)); }
+    Value globalObject() nothrow @nogc { return Value.adopt(this, JS_GetGlobalObject(c)); }
     Value newObject() { return checked(JS_NewObject(c)); }
     Value newArray() { return checked(JS_NewArray(c)); }
-    Value undefined() { return Value.adopt(this, JS_UNDEFINED); }
-    Value null_() { return Value.adopt(this, JS_NULL); }
+    Value undefined() nothrow @nogc { return Value.adopt(this, JS_UNDEFINED); }
+    Value null_() nothrow @nogc { return Value.adopt(this, JS_NULL); }
 
     /// Converts a D value: bool, integers, floating point, strings, `Value`, arrays of those,
     /// `typeof(null)`. Throws `JSException` on failure.
@@ -108,9 +116,14 @@ struct Context
             return Value.adopt(this, JS_NewFloat64(c, x));
         else static if (isSomeString!T)
         {
-            import std.conv : to;
-            string s = x.to!string;
-            return checked(JS_NewStringLen(c, s.ptr, s.length));
+            static if (is(immutable typeof(x[0]) == immutable char))
+                return checked(JS_NewStringLen(c, x.ptr, x.length)); // UTF-8: no copy
+            else
+            {
+                import std.conv : to;
+                string s = x.to!string;
+                return checked(JS_NewStringLen(c, s.ptr, s.length));
+            }
         }
         else static if (isArray!T)
         {
@@ -131,12 +144,13 @@ struct Context
     /// D exceptions thrown by `fn` become JS exceptions (`JSException` keeps its error class;
     /// others become plain Errors). Do not let the delegate capture a `Context`/`Value`
     /// of this same context: that creates a reference cycle QuickJS cannot see (leak).
-    Value newFunction(string name, int nargs, NativeFunction fn)
+    Value newFunction(scope const(char)[] name, int nargs, NativeFunction fn)
     {
         import core.memory : GC;
         auto h = new Holder(fn);
         GC.addRoot(cast(void*) h); // keep delegate context alive while JS owns the closure
-        auto f = JS_NewCClosure(c, &closureTrampoline, name.toStringz, &closureFinalizer,
+        auto zname = CStr!128(name);
+        auto f = JS_NewCClosure(c, &closureTrampoline, zname.ptr, &closureFinalizer,
             nargs, 0, cast(void*) h);
         if (JS_IsException(f))
         {
@@ -147,7 +161,7 @@ struct Context
     }
 
     /// Defines a global function.
-    void setGlobalFunction(string name, int nargs, NativeFunction fn)
+    void setGlobalFunction(scope const(char)[] name, int nargs, NativeFunction fn)
     {
         auto g = globalObject();
         g[name] = newFunction(name, nargs, fn);
@@ -184,22 +198,18 @@ JSValue closureTrampoline(JSContext* raw, JSValue thisVal, int argc, JSValue* ar
     {
         auto ctx = Context.fromRaw(raw);
         auto self = Value.borrow(ctx, thisVal);
-        auto args = new Value[argc];
-        foreach (i; 0 .. argc)
-            args[i] = Value.borrow(ctx, argv[i]);
-        Value r = h.fn(ctx, self, args);
+        auto args = ArgBuf(ctx, argc, argv);
+        Value r = h.fn(ctx, self, args.slice);
         if (!r.isValid)
             return JS_UNDEFINED;
         return r.take();
     }
     catch (JSException e)
-    {
         return throwJS(raw, e.jsName, e.msg);
-    }
+    catch (Exception e)
+        return throwJS(raw, "", e.msg);
     catch (Throwable e)
-    {
-        try { return throwJS(raw, "", e.msg); } catch (Throwable) { return JS_EXCEPTION; }
-    }
+        fatalError(e);
 }
 
 void closureFinalizer(void* opaque)
@@ -208,16 +218,18 @@ void closureFinalizer(void* opaque)
     GC.removeRoot(opaque);
 }
 
-JSValue throwJS(JSContext* raw, string name, string msg)
+JSValue throwJS(JSContext* raw, scope const(char)[] name, scope const(char)[] msg) @nogc
 {
-    auto m = toStringz(msg);
+    // "%.*s" takes the D slice as is: no NUL-terminated copy needed.
+    const int n = cast(int) msg.length;
+    auto m = msg.ptr;
     switch (name)
     {
-        case "TypeError": return JS_ThrowTypeError(raw, "%s", m);
-        case "RangeError": return JS_ThrowRangeError(raw, "%s", m);
-        case "SyntaxError": return JS_ThrowSyntaxError(raw, "%s", m);
-        case "ReferenceError": return JS_ThrowReferenceError(raw, "%s", m);
-        default: return JS_ThrowPlainError(raw, "%s", m);
+        case "TypeError": return JS_ThrowTypeError(raw, "%.*s", n, m);
+        case "RangeError": return JS_ThrowRangeError(raw, "%.*s", n, m);
+        case "SyntaxError": return JS_ThrowSyntaxError(raw, "%.*s", n, m);
+        case "ReferenceError": return JS_ThrowReferenceError(raw, "%.*s", n, m);
+        default: return JS_ThrowPlainError(raw, "%.*s", n, m);
     }
 }
 
@@ -289,16 +301,49 @@ JSValue guarded(JSContext* raw, scope Value delegate(Context ctx) body) nothrow
     }
     catch (JSException e)
         return throwJS(raw, e.jsName, e.msg);
+    catch (Exception e)
+        return throwJS(raw, "", e.msg);
     catch (Throwable e)
-    {
-        try { return throwJS(raw, "", e.msg); } catch (Throwable) { return JS_EXCEPTION; }
-    }
+        fatalError(e);
 }
 
-Value[] makeArgs(ref Context ctx, int argc, JSValue* argv)
+/// Arguments of a native call as owned `Value`s, without GC allocation: up to 8 live inline
+/// (on the caller's stack), more go to malloc memory. `slice` is valid while the ArgBuf lives.
+struct ArgBuf
 {
-    auto args = new Value[argc];
-    foreach (i; 0 .. argc)
-        args[i] = Value.borrow(ctx, argv[i]);
-    return args;
+    private Value[8] small;
+    private Value* heap;
+    private size_t n;
+
+    @disable this(this);
+
+    this(ref Context ctx, int argc, JSValue* argv) nothrow @nogc @trusted
+    {
+        n = argc > 0 ? argc : 0;
+        if (n > small.length)
+        {
+            // zeroed memory == empty Values, so assigning into it is safe
+            heap = cast(Value*) calloc(n, Value.sizeof);
+            if (heap is null)
+                onOutOfMemoryError();
+        }
+        auto s = slice();
+        foreach (i; 0 .. n)
+            s[i] = Value.borrow(ctx, argv[i]);
+    }
+
+    ~this() nothrow @nogc @trusted
+    {
+        if (heap !is null)
+        {
+            foreach (ref v; heap[0 .. n])
+                destroy!false(v);
+            free(heap);
+        }
+    }
+
+    Value[] slice() return nothrow @nogc @trusted
+    {
+        return heap !is null ? heap[0 .. n] : small[0 .. n];
+    }
 }

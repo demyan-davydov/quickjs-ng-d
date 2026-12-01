@@ -23,7 +23,7 @@ struct Value
     private JSValue v;
 
     /// Takes ownership of `raw` (no dup).
-    static Value adopt(ref Context ctx, JSValue raw)
+    static Value adopt(ref Context ctx, JSValue raw) nothrow @nogc
     {
         Value r;
         r.ctx = ctx;
@@ -32,7 +32,7 @@ struct Value
     }
 
     /// Dups `raw` (borrowed by the caller).
-    static Value borrow(ref Context ctx, JSValue raw) nothrow
+    static Value borrow(ref Context ctx, JSValue raw) nothrow @nogc
     {
         Value r;
         r.ctx = ctx;
@@ -40,26 +40,26 @@ struct Value
         return r;
     }
 
-    this(ref return scope Value rhs) nothrow
+    this(ref return scope Value rhs) nothrow @nogc
     {
         ctx = rhs.ctx;
         v = rhs.ctx.handle ? JS_DupValue(rhs.ctx.handle, rhs.v) : rhs.v;
     }
 
-    ~this() nothrow
+    ~this() nothrow @nogc
     {
         if (ctx.handle !is null)
             JS_FreeValue(ctx.handle, v);
         // `ctx` (and through it the runtime) is released after this body runs.
     }
 
-    @property bool isValid() nothrow { return ctx.handle !is null; }
+    @property bool isValid() nothrow @nogc { return ctx.handle !is null; }
 
     /// Raw JSValue, still owned by this Value (borrow only).
-    @property JSValue raw() nothrow { return v; }
+    @property JSValue raw() nothrow @nogc { return v; }
 
     /// Releases ownership of the reference to the caller; this Value becomes empty.
-    JSValue take() nothrow
+    JSValue take() nothrow @nogc
     {
         auto r = v;
         v = JSValue.init;
@@ -67,21 +67,21 @@ struct Value
         return r;
     }
 
-    @property Context context() { return ctx; }
+    @property Context context() nothrow @nogc { return ctx; }
 
     // ---- type predicates ----
-    @property bool isUndefined() nothrow { return JS_IsUndefined(v); }
-    @property bool isNull() nothrow { return JS_IsNull(v); }
-    @property bool isBool() nothrow { return JS_IsBool(v); }
-    @property bool isNumber() nothrow { return JS_IsNumber(v); }
-    @property bool isBigInt() nothrow { return JS_IsBigInt(v); }
-    @property bool isString() nothrow { return JS_IsString(v); }
-    @property bool isSymbol() nothrow { return JS_IsSymbol(v); }
-    @property bool isObject() nothrow { return JS_IsObject(v); }
-    @property bool isArray() nothrow { return JS_IsArray(v); }
-    @property bool isError() nothrow { return JS_IsError(v); }
-    @property bool isFunction() nothrow { return JS_IsFunction(ctx.handle, v); }
-    @property bool isPromise() nothrow { return JS_IsPromise(v); }
+    @property bool isUndefined() nothrow @nogc { return JS_IsUndefined(v); }
+    @property bool isNull() nothrow @nogc { return JS_IsNull(v); }
+    @property bool isBool() nothrow @nogc { return JS_IsBool(v); }
+    @property bool isNumber() nothrow @nogc { return JS_IsNumber(v); }
+    @property bool isBigInt() nothrow @nogc { return JS_IsBigInt(v); }
+    @property bool isString() nothrow @nogc { return JS_IsString(v); }
+    @property bool isSymbol() nothrow @nogc { return JS_IsSymbol(v); }
+    @property bool isObject() nothrow @nogc { return JS_IsObject(v); }
+    @property bool isArray() nothrow @nogc { return JS_IsArray(v); }
+    @property bool isError() nothrow @nogc { return JS_IsError(v); }
+    @property bool isFunction() nothrow @nogc { return JS_IsFunction(ctx.handle, v); }
+    @property bool isPromise() nothrow @nogc { return JS_IsPromise(v); }
 
     // ---- conversions ----
 
@@ -123,10 +123,12 @@ struct Value
 
     // ---- properties ----
 
-    Value opIndex(string name)
+    /// Property by name. The name is passed with its length (atom), so no NUL-terminated copy.
+    Value opIndex(scope const(char)[] name)
     {
-        import std.string : toStringz;
-        return ctx.checked(JS_GetPropertyStr(ctx.handle, v, name.toStringz));
+        const atom = newAtom(name);
+        scope (exit) JS_FreeAtom(ctx.handle, atom);
+        return ctx.checked(JS_GetProperty(ctx.handle, v, atom));
     }
 
     Value opIndex(size_t i)
@@ -134,12 +136,21 @@ struct Value
         return ctx.checked(JS_GetPropertyUint32(ctx.handle, v, cast(uint) i));
     }
 
-    void opIndexAssign(T)(auto ref T value, string name)
+    void opIndexAssign(T)(auto ref T value, scope const(char)[] name)
     {
-        import std.string : toStringz;
         auto x = ctx.make(value);
-        if (JS_SetPropertyStr(ctx.handle, v, name.toStringz, x.take()) < 0)
+        const atom = newAtom(name);
+        scope (exit) JS_FreeAtom(ctx.handle, atom);
+        if (JS_SetProperty(ctx.handle, v, atom, x.take()) < 0)
             throw ctx.takeException();
+    }
+
+    private JSAtom newAtom(scope const(char)[] name)
+    {
+        const atom = JS_NewAtomLen(ctx.handle, name.ptr, name.length);
+        if (atom == 0) // JS_ATOM_NULL: out of memory
+            throw ctx.takeException();
+        return atom;
     }
 
     void opIndexAssign(T)(auto ref T value, size_t i)
@@ -158,8 +169,8 @@ struct Value
     }
 
     // ---- promises ----
-    JSPromiseStateEnum promiseState() nothrow { return JS_PromiseState(ctx.handle, v); }
-    Value promiseResult() { return Value.adopt(ctx, JS_PromiseResult(ctx.handle, v)); }
+    JSPromiseStateEnum promiseState() nothrow @nogc { return JS_PromiseState(ctx.handle, v); }
+    Value promiseResult() nothrow @nogc { return Value.adopt(ctx, JS_PromiseResult(ctx.handle, v)); }
 
     // ---- calls ----
 
@@ -170,7 +181,7 @@ struct Value
     }
 
     /// Calls the method `name` of this object.
-    Value callMethod(Args...)(string name, auto ref Args args)
+    Value callMethod(Args...)(scope const(char)[] name, auto ref Args args)
     {
         auto f = this[name];
         return f.callWithThis(v, args);

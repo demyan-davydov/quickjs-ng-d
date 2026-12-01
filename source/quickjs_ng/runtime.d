@@ -74,14 +74,14 @@ struct Runtime
 
     Context createContext() { return Context(this); }
 
-    void setMemoryLimit(size_t bytes) { JS_SetMemoryLimit(handle, bytes); }
-    void setMaxStackSize(size_t bytes) { JS_SetMaxStackSize(handle, bytes); }
-    void setGCThreshold(size_t bytes) { JS_SetGCThreshold(handle, bytes); }
-    void runGC() { JS_RunGC(handle); }
+    void setMemoryLimit(size_t bytes) nothrow @nogc { JS_SetMemoryLimit(handle, bytes); }
+    void setMaxStackSize(size_t bytes) nothrow @nogc { JS_SetMaxStackSize(handle, bytes); }
+    void setGCThreshold(size_t bytes) nothrow @nogc { JS_SetGCThreshold(handle, bytes); }
+    void runGC() nothrow @nogc { JS_RunGC(handle); }
     /// Enables QuickJS leak reports printed by JS_FreeRuntime (testing aid).
-    void setDumpFlags(ulong flags) { JS_SetDumpFlags(handle, flags); }
+    void setDumpFlags(ulong flags) nothrow @nogc { JS_SetDumpFlags(handle, flags); }
 
-    bool isJobPending() { return JS_IsJobPending(handle); }
+    bool isJobPending() nothrow @nogc { return JS_IsJobPending(handle); }
 
     /// Runs all pending promise jobs. Returns the number executed;
     /// throws `JSException` if a job threw.
