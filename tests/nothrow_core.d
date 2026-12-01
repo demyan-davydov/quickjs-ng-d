@@ -1,7 +1,7 @@
 module nothrow_core;
 
 import quickjs_ng;
-import core.memory : GC;
+import testutil : assertNoGC;
 import std.exception : collectException;
 
 private:
@@ -53,9 +53,9 @@ int pipeline() @nogc nothrow @safe
 unittest // the whole try* core is @nogc nothrow and allocates no GC memory, errors included
 {
     pipeline(); // warm-up (first-time QuickJS / druntime initialization)
-    const before = GC.allocatedInCurrentThread;
-    assert(pipeline() == 0);
-    assert(GC.allocatedInCurrentThread == before);
+    int r = -1;
+    assertNoGC({ r = pipeline(); });
+    assert(r == 0);
 }
 
 Value failWithTypeError(Context c, Value self, scope Value[] a)

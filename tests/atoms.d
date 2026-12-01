@@ -1,7 +1,7 @@
 module atoms;
 
 import quickjs_ng;
-import core.memory : GC;
+import testutil : assertNoGC;
 import std.exception : collectException;
 
 private:
@@ -82,7 +82,7 @@ unittest // atom-based access is @nogc nothrow and allocates no GC memory
     auto o = ctx.eval("({ x: 0, y: 1 })");
     auto x = ctx.atom("x"), y = ctx.atom("y");
     sum(o, x, y);
-    const before = GC.allocatedInCurrentThread;
-    assert(sum(o, x, y) == 999 * 1000 / 2 + 1000);
-    assert(GC.allocatedInCurrentThread == before);
+    int r;
+    assertNoGC({ r = sum(o, x, y); });
+    assert(r == 999 * 1000 / 2 + 1000);
 }

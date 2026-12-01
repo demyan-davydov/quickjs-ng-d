@@ -46,5 +46,5 @@ separately into `build/lib/libquickjs-ng.a` by `scripts/build.sh` on every DUB i
 Consequence: DUB refuses `dub build` inside this package itself; use `dub test` and `examples/`.
 
 Requirements: DUB, a D compiler (ldc2 tested), a C compiler (`cc`). No CMake.
-Ownership and threading rules: [OWNERSHIP.md](OWNERSHIP.md). Tests: `dub test --compiler=ldc2`.
+Usage guide with examples: [GUIDE.md](GUIDE.md). Ownership, lifetimes and threading rules: [OWNERSHIP.md](OWNERSHIP.md). Tests: `dub test --compiler=ldc2`.
 Binding overhead micro-benchmarks: `cd bench && dub run --build=release --compiler=ldc2`.

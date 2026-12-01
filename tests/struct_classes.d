@@ -3,6 +3,7 @@ module struct_classes;
 import quickjs_ng;
 import safety : dip1000Enabled;
 import core.memory : GC;
+import testutil : assertNoGC;
 import std.exception : collectException;
 
 private:
@@ -144,9 +145,9 @@ unittest // constructing, calling and destroying struct instances allocates no G
     auto ctx = rt.createContext();
     defineVec(ctx);
     ctx.eval("new Vec(0, 0).norm2()"); // warm-up
-    const before = GC.allocatedInCurrentThread;
-    ctx.eval("let s = 0; for (let i = 0; i < 1000; i++) { const v = new Vec(i, 1); v.scale(2); v.x = 1; s += v.norm2(); }");
-    assert(GC.allocatedInCurrentThread == before);
+    assertNoGC({
+        ctx.eval("let s = 0; for (let i = 0; i < 1000; i++) { const v = new Vec(i, 1); v.scale(2); v.x = 1; s += v.norm2(); }");
+    });
     assert(liveVecs == 0);
 }
 

@@ -2,7 +2,7 @@ module strings;
 
 import quickjs_ng;
 import safety : dip1000Enabled;
-import core.memory : GC;
+import testutil : assertNoGC;
 import core.stdc.string : strlen;
 import std.exception : collectException;
 
@@ -62,13 +62,12 @@ unittest // compile-time bound functions receive strings by `ref JSStringRef` wi
         assert(ctx.eval("byValue('привет') + byValue('abc')").to!int == 15);
 
         ctx.eval("0");
-        const before = GC.allocatedInCurrentThread;
-        auto n = ctx.eval("let t = 0; for (let i = 0; i < 1000; i++) t += utf8Length('привет') + isHello('hello'); t");
-        {
+        Value n;
+        assertNoGC({
+            n = ctx.eval("let t = 0; for (let i = 0; i < 1000; i++) t += utf8Length('привет') + isHello('hello'); t");
             auto s = ctx.eval("'x'.repeat(100)").toUTF8();
             assert(s.length == 100);
-        }
-        assert(GC.allocatedInCurrentThread == before);
+        });
         assert(n.to!int == 13_000);
     }
 }

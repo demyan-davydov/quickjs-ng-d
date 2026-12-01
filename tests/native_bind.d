@@ -1,7 +1,7 @@
 module native_bind;
 
 import quickjs_ng;
-import core.memory : GC;
+import testutil : assertNoGC;
 import std.exception : collectException;
 
 private:
@@ -89,12 +89,12 @@ unittest // compile-time binding allocates no GC memory: registration and calls
     auto cls = defineVec(ctx);
     ctx.eval("var v = new Vec(1, 1);");
 
-    const before = GC.allocatedInCurrentThread;
-    ctx.setGlobalFunction!add("add");
-    ctx.setGlobalFunction!countArgs("countArgs");
-    ctx.eval("var s = 0; for (let i = 0; i < 1000; i++) s = add(s, countArgs(i, i, i)); s");
-    ctx.eval("var n = 0; for (let i = 0; i < 1000; i++) { v.x = i; n += v.norm2(); v.scale(1); }");
-    assert(GC.allocatedInCurrentThread == before);
+    assertNoGC({
+        ctx.setGlobalFunction!add("add");
+        ctx.setGlobalFunction!countArgs("countArgs");
+        ctx.eval("var s = 0; for (let i = 0; i < 1000; i++) s = add(s, countArgs(i, i, i)); s");
+        ctx.eval("var n = 0; for (let i = 0; i < 1000; i++) { v.x = i; n += v.norm2(); v.scale(1); }");
+    });
     assert(ctx.globalObject()["s"].to!int == 3000);
 }
 
