@@ -7,31 +7,25 @@ import quickjs_ng.exception;
 import quickjs_ng.runtime;
 import quickjs_ng.value;
 import quickjs_ng.util;
-import core.memory : GC;
 
 /// Returns the source of module `name` (already normalized), or null if it does not exist.
 alias ModuleLoader = string delegate(string name);
-
-private final class LoaderHolder
-{
-    ModuleLoader load;
-}
 
 private extern (C) nothrow
 {
     void loaderFinalizer(JSRuntime* rt, void* arg)
     {
-        GC.removeRoot(arg);
+        unpin(arg);
     }
 
     JSModuleDef* loaderTramp(JSContext* raw, const(char)* moduleName, void* opaque)
     {
         import core.stdc.string : strlen;
-        auto h = cast(LoaderHolder) opaque;
+        auto load = pinned!ModuleLoader(opaque);
         string name = moduleName[0 .. strlen(moduleName)].idup;
         try
         {
-            string src = h.load(name);
+            string src = load(name);
             if (src is null)
             {
                 JS_ThrowReferenceError(raw, "could not load module '%s'", moduleName);
@@ -73,11 +67,9 @@ void setModuleLoader(ref Runtime rt, ModuleLoader loader) @trusted
 {
     if (!rt)
         throw new JSException("operation on an empty quickjs_ng.Runtime");
-    auto h = new LoaderHolder;
-    h.load = loader;
-    GC.addRoot(cast(void*) h);
-    JS_AddRuntimeFinalizer(rt.handle, &loaderFinalizer, cast(void*) h);
-    JS_SetModuleLoaderFunc(rt.handle, null, &loaderTramp, cast(void*) h);
+    void* h = pin(loader);
+    JS_AddRuntimeFinalizer(rt.handle, &loaderFinalizer, h);
+    JS_SetModuleLoaderFunc(rt.handle, null, &loaderTramp, h);
 }
 
 /// Exports of a native module, valid only inside its init delegate.

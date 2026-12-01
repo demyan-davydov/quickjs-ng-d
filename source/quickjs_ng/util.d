@@ -4,6 +4,7 @@ module quickjs_ng.util;
 import core.stdc.stdlib : malloc, free, abort;
 import core.stdc.string : memcpy;
 import core.exception : onOutOfMemoryError;
+import core.memory : GC;
 
 package:
 
@@ -55,4 +56,34 @@ noreturn fatalError(Throwable e) nothrow @nogc @trusted
     fprintf(stderr, "quickjs_ng: D Error in a native callback: %.*s\n  at %.*s:%zu\n",
         cast(int) e.msg.length, e.msg.ptr, cast(int) e.file.length, e.file.ptr, e.line);
     abort();
+}
+
+// ---- GC values handed to C code ----
+
+private final class Pinned(D)
+{
+    D value;
+    this(D v) @safe { value = v; }
+}
+
+/// Keeps `value` (a delegate, a class reference...) alive for the D GC while C code holds the
+/// returned pointer: a fresh GC root per call, so pinning the same value twice is fine.
+/// Release with `unpin` (typically from a QuickJS finalizer); read with `pinned!D`.
+void* pin(D)(D value) @trusted
+{
+    auto box = new Pinned!D(value);
+    GC.addRoot(cast(void*) box);
+    return cast(void*) box;
+}
+
+/// ditto
+void unpin(void* p) nothrow @nogc @trusted
+{
+    GC.removeRoot(p);
+}
+
+/// ditto
+D pinned(D)(void* p) nothrow @nogc @trusted
+{
+    return (cast(Pinned!D) p).value;
 }

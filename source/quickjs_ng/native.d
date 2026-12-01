@@ -60,14 +60,13 @@ template jsArity(alias fn, size_t selfParams)
     enum jsArity = cast(int) (Parameters!fn.length - (takesContext!fn ? 1 : 0) - selfParams);
 }
 
-/// Default `length` of the JS function.
-template defaultArity(alias fn, size_t selfParams, bool raw)
-{
-    static if (raw)
-        enum defaultArity = 0;
-    else
-        enum defaultArity = jsArity!(fn, selfParams);
-}
+/// Default JS `length` of a bound free function / method of `T` / constructor of `T`:
+/// 0 for the raw shapes, the number of JS-visible parameters for typed ones.
+enum functionArity(alias fn) = isRawFunction!fn ? 0 : jsArity!(fn, 0);
+/// ditto
+enum methodArity(alias fn, T) = isRawMethod!(fn, T) ? 0 : jsArity!(fn, 1);
+/// ditto
+enum ctorArity(alias fn, T) = isRawCtor!(fn, T) ? 0 : jsArity!(fn, 0);
 
 private P argAs(P)(ref Context ctx, JSValue raw)
 {

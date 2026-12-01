@@ -201,17 +201,14 @@ struct Context
     /// of this same context: that creates a reference cycle QuickJS cannot see (leak).
     Value newFunction(scope const(char)[] name, int nargs, NativeFunction fn) @trusted
     {
-        import core.memory : GC;
         if (c is null)
             return rethrown(Value.init);
-        auto h = new Holder(fn);
-        GC.addRoot(cast(void*) h); // keep delegate context alive while JS owns the closure
+        void* h = pin(fn); // keeps the delegate's context alive while JS owns the closure
         auto zname = CStr!128(name);
-        auto f = JS_NewCClosure(c, &closureTrampoline, zname.ptr, &closureFinalizer,
-            nargs, 0, cast(void*) h);
+        auto f = JS_NewCClosure(c, &closureTrampoline, zname.ptr, &closureFinalizer, nargs, 0, h);
         if (JS_IsException(f))
         {
-            GC.removeRoot(cast(void*) h);
+            unpin(h);
             throw takeException();
         }
         return Value.adopt(this, f);
@@ -221,15 +218,13 @@ struct Context
     /// `fn` is a function (not a capturing delegate) of either shape described in
     /// `quickjs_ng.native`: raw `Value fn(Context, Value thisVal, scope Value[] args)` or typed,
     /// e.g. `int add(int a, int b)`. `nargs` (the JS `length`) defaults to the typed arity.
-    Value newFunction(alias fn)(scope const(char)[] name,
-        int nargs = defaultArity!(fn, 0, isRawFunction!fn)) @safe
+    Value newFunction(alias fn)(scope const(char)[] name, int nargs = functionArity!fn) @safe
     {
         return rethrown(tryNewFunction!fn(name, nargs));
     }
 
     /// `newFunction!fn` without throwing or allocating: an exception Value on failure.
-    Value tryNewFunction(alias fn)(scope const(char)[] name,
-        int nargs = defaultArity!(fn, 0, isRawFunction!fn)) nothrow @nogc @trusted
+    Value tryNewFunction(alias fn)(scope const(char)[] name, int nargs = functionArity!fn) nothrow @nogc @trusted
     {
         if (c is null)
             return Value.init;
@@ -239,8 +234,7 @@ struct Context
     }
 
     /// Defines a global function bound at compile time (see `newFunction!fn`).
-    void setGlobalFunction(alias fn)(scope const(char)[] name,
-        int nargs = defaultArity!(fn, 0, isRawFunction!fn)) @safe
+    void setGlobalFunction(alias fn)(scope const(char)[] name, int nargs = functionArity!fn) @safe
     {
         auto g = globalObject();
         g[name] = newFunction!fn(name, nargs);
@@ -305,28 +299,21 @@ struct Context
 
 // ---- native function plumbing ----
 
-private final class Holder
-{
-    NativeFunction fn;
-    this(NativeFunction f) { fn = f; }
-}
-
 package extern (C) nothrow:
 
 JSValue closureTrampoline(JSContext* raw, JSValue thisVal, int argc, JSValue* argv, int magic, void* opaque)
 {
-    auto h = cast(Holder) opaque;
+    auto fn = pinned!NativeFunction(opaque);
     return guarded(raw, (ref Context ctx) {
         auto self = Value.borrow(ctx, thisVal);
         auto args = ArgBuf(ctx, argc, argv);
-        return h.fn(move(ctx), move(self), args.slice); // moved, not copied: ctx is unused after
+        return fn(move(ctx), move(self), args.slice); // moved, not copied: ctx is unused after
     });
 }
 
 void closureFinalizer(void* opaque)
 {
-    import core.memory : GC;
-    GC.removeRoot(opaque);
+    unpin(opaque);
 }
 
 /// Throws a new JS error `name(msg)` in `raw` and returns JS_EXCEPTION. `name` is looked up as a
