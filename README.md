@@ -46,3 +46,4 @@ Consequence: DUB refuses `dub build` inside this package itself; use `dub test` 
 
 Requirements: DUB, a D compiler (ldc2 tested), a C compiler (`cc`). No CMake.
 Ownership and threading rules: [OWNERSHIP.md](OWNERSHIP.md). Tests: `dub test --compiler=ldc2`.
+Binding overhead micro-benchmarks: `cd bench && dub run --build=release --compiler=ldc2`.

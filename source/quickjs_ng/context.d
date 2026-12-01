@@ -12,7 +12,7 @@ import quickjs_ng.value;
 import quickjs_ng.util;
 import quickjs_ng.native;
 import core.stdc.stdlib : malloc, free;
-import core.lifetime : moveEmplace;
+import core.lifetime : move, moveEmplace;
 import core.exception : onOutOfMemoryError;
 import std.traits : isIntegral, isFloatingPoint, isSomeString, isArray;
 
@@ -298,10 +298,10 @@ package extern (C) nothrow:
 JSValue closureTrampoline(JSContext* raw, JSValue thisVal, int argc, JSValue* argv, int magic, void* opaque)
 {
     auto h = cast(Holder) opaque;
-    return guarded(raw, (Context ctx) {
+    return guarded(raw, (ref Context ctx) {
         auto self = Value.borrow(ctx, thisVal);
         auto args = ArgBuf(ctx, argc, argv);
-        return h.fn(ctx, self, args.slice);
+        return h.fn(move(ctx), move(self), args.slice); // moved, not copied: ctx is unused after
     });
 }
 
@@ -450,7 +450,7 @@ JSException exceptionFromValue(JSContext* c, JSValue ex) nothrow
 
 /// Runs `body` with a counted Context for native callbacks; converts every D Throwable into a
 /// pending JS exception. Returns the owned JSValue result (JS_UNDEFINED for an empty Value).
-JSValue guarded(JSContext* raw, scope Value delegate(Context ctx) body) nothrow
+JSValue guarded(JSContext* raw, scope Value delegate(ref Context ctx) body) nothrow
 {
     try
     {

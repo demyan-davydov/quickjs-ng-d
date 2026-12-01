@@ -21,7 +21,7 @@ import quickjs_ng.value;
 import quickjs_ng.util;
 import quickjs_ng.native;
 import core.memory : GC;
-import core.lifetime : moveEmplace;
+import core.lifetime : move, moveEmplace;
 import std.traits : hasIndirections;
 
 /// `args` is valid only during the call (see `NativeFunction`).
@@ -73,7 +73,7 @@ struct JSClass(T)
     static if (is(T == class))
     {
         /// Returns the D object or null if `v` is not an instance of this class.
-        T tryUnwrap(Value v) nothrow @nogc @trusted // JS_GetOpaque checks the class id
+        T tryUnwrap()(auto ref Value v) nothrow @nogc @trusted // JS_GetOpaque checks the class id
         {
             if (v.isException || !sameRuntime(v.contextHandle))
                 return null;
@@ -82,7 +82,7 @@ struct JSClass(T)
         }
 
         /// Returns the D object or throws a JS-style TypeError.
-        T unwrap(Value v) @safe
+        T unwrap()(auto ref Value v) @safe
         {
             auto t = tryUnwrap(v);
             if (t is null)
@@ -93,7 +93,7 @@ struct JSClass(T)
     else
     {
         /// Returns a handle to the struct inside `v` (`isNull` if `v` is not an instance).
-        ClassRef!T tryUnwrap(Value v) nothrow @nogc @trusted // JS_GetOpaque checks the class id
+        ClassRef!T tryUnwrap()(auto ref Value v) nothrow @nogc @trusted // JS_GetOpaque checks the class id
         {
             ClassRef!T r;
             if (v.isException || !sameRuntime(v.contextHandle))
@@ -105,7 +105,7 @@ struct JSClass(T)
         }
 
         /// Returns a handle to the struct inside `v` or throws a JS-style TypeError.
-        ClassRef!T unwrap(Value v) @safe
+        ClassRef!T unwrap()(auto ref Value v) @safe
         {
             auto r = tryUnwrap(v);
             if (r.isNull)
@@ -234,7 +234,7 @@ private extern (C) nothrow
     JSValue ctorTramp(T)(JSContext* raw, JSValue newTarget, int argc, JSValue* argv, int magic, void* opaque)
     {
         auto h = cast(Holder!T) opaque;
-        return guarded(raw, (Context ctx) {
+        return guarded(raw, (ref Context ctx) {
             if (!JS_IsFunction(raw, newTarget))
                 throw new JSException("class constructor cannot be invoked without 'new'", "TypeError");
             if (h.ctor is null)
@@ -250,7 +250,7 @@ private extern (C) nothrow
     JSValue ctorTrampA(T, alias fn)(JSContext* raw, JSValue newTarget, int argc, JSValue* argv, int magic)
     {
         // JS_CFUNC_constructor_magic: QuickJS itself rejects calls without `new`
-        return guarded(raw, (Context ctx) {
+        return guarded(raw, (ref Context ctx) {
             static if (isRawCtor!(fn, T))
             {
                 auto args = ArgBuf(ctx, argc, argv);
@@ -267,13 +267,13 @@ private extern (C) nothrow
         void* p = JS_GetOpaque2(raw, thisVal, decodeClassId(magic)); // TypeError on mismatch
         if (p is null)
             return JS_EXCEPTION;
-        return guarded(raw, (Context ctx) {
+        return guarded(raw, (ref Context ctx) {
             static if (is(T == class))
             {
                 static if (isRawMethod!(fn, T))
                 {
                     auto args = ArgBuf(ctx, argc, argv);
-                    return fn(ctx, unbox!T(p), args.slice);
+                    return fn(move(ctx), unbox!T(p), args.slice);
                 }
                 else
                     return invokeToJS!fn(ctx, argc, argv, unbox!T(p));
@@ -284,7 +284,7 @@ private extern (C) nothrow
                 static if (isRawMethod!(fn, T))
                 {
                     auto args = ArgBuf(ctx, argc, argv);
-                    return fn(ctx, deref!T(p), args.slice);
+                    return fn(move(ctx), deref!T(p), args.slice);
                 }
                 else
                     return invokeToJS!fn(ctx, argc, argv, deref!T(p));
@@ -299,9 +299,9 @@ private extern (C) nothrow
         void* p = JS_GetOpaque2(raw, thisVal, h.id); // throws TypeError itself on mismatch
         if (p is null)
             return JS_EXCEPTION;
-        return guarded(raw, (Context ctx) {
+        return guarded(raw, (ref Context ctx) {
             auto args = ArgBuf(ctx, argc, argv);
-            return h.method(ctx, unbox!T(p), args.slice);
+            return h.method(move(ctx), unbox!T(p), args.slice);
         });
     }
 
@@ -311,7 +311,7 @@ private extern (C) nothrow
         void* p = JS_GetOpaque2(raw, thisVal, h.id);
         if (p is null)
             return JS_EXCEPTION;
-        return guarded(raw, (Context ctx) => h.getter(ctx, unbox!T(p)));
+        return guarded(raw, (ref Context ctx) => h.getter(move(ctx), unbox!T(p)));
     }
 
     JSValue setterTramp(T)(JSContext* raw, JSValue thisVal, int argc, JSValue* argv, int magic, void* opaque)
@@ -320,8 +320,9 @@ private extern (C) nothrow
         void* p = JS_GetOpaque2(raw, thisVal, h.id);
         if (p is null)
             return JS_EXCEPTION;
-        return guarded(raw, (Context ctx) {
-            h.setter(ctx, unbox!T(p), argc > 0 ? Value.borrow(ctx, argv[0]) : ctx.undefined());
+        return guarded(raw, (ref Context ctx) {
+            auto v = argc > 0 ? Value.borrow(ctx, argv[0]) : ctx.undefined();
+            h.setter(move(ctx), unbox!T(p), move(v));
             return Value.init;
         });
     }

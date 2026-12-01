@@ -15,8 +15,9 @@ quickjs_ng-test-*
 __test__*
 docs.json
 docs/
-# example executables
+# example / benchmark executables
 examples/*/hello
+bench/bench
 # OS/editor
 .DS_Store
 .idea/

@@ -18,6 +18,7 @@ import quickjs_ng.c_api;
 import quickjs_ng.context;
 import quickjs_ng.value;
 import std.meta : staticMap;
+import core.lifetime : move;
 import std.traits : isIntegral, isFloatingPoint;
 import std.traits : Parameters, ParameterStorageClass, ParameterStorageClassTuple, ReturnType, Unqual;
 
@@ -136,12 +137,12 @@ extern (C) nothrow:
 /// Trampoline of a free function bound by `newFunction!fn`.
 JSValue fnTramp(alias fn)(JSContext* raw, JSValue thisVal, int argc, JSValue* argv)
 {
-    return guarded(raw, (Context ctx) {
+    return guarded(raw, (ref Context ctx) {
         static if (isRawFunction!fn)
         {
             auto self = Value.borrow(ctx, thisVal);
             auto args = ArgBuf(ctx, argc, argv);
-            return fn(ctx, self, args.slice);
+            return fn(move(ctx), move(self), args.slice); // moved, not copied: ctx is unused after
         }
         else
             return invokeToJS!fn(ctx, argc, argv);

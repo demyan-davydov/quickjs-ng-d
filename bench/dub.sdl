@@ -1,0 +1,4 @@
+name "bench"
+description "Micro-benchmarks of the quickjs_ng binding overhead (run: dub run --build=release)"
+targetType "executable"
+dependency "quickjs_ng" path=".."

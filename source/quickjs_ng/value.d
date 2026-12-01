@@ -16,6 +16,7 @@ import quickjs_ng.c_api;
 import quickjs_ng.context;
 import quickjs_ng.exception;
 import std.traits : isIntegral, isFloatingPoint, isSomeString;
+import core.lifetime : move;
 
 struct Value
 {
@@ -304,10 +305,22 @@ struct Value
         JSValue[Args.length] rawArgs;
         static foreach (i, A; Args)
         {
-            conv[i] = ctx.tryMake(args[i]);
-            if (!conv[i].usable)
-                return conv[i]; // exception (pending) or an empty argument
-            rawArgs[i] = conv[i].raw;
+            static if (is(A == Value))
+            {
+                // borrowed as is: the argument outlives the call, no copy needed
+                if (!args[i].usable)
+                    return args[i]; // exception (pending) or an empty argument
+                if (JS_GetRuntime(args[i].ctx.handle) != JS_GetRuntime(ctx.handle))
+                    return ctx.throwError("the value belongs to another QuickJS runtime", "TypeError");
+                rawArgs[i] = args[i].v;
+            }
+            else
+            {
+                conv[i] = ctx.tryMake(args[i]);
+                if (!conv[i].usable)
+                    return conv[i]; // exception (pending) or an empty argument
+                rawArgs[i] = conv[i].raw;
+            }
         }
         return Value.adopt(ctx, JS_Call(ctx.handle, v, thisRaw, cast(int) Args.length,
             Args.length ? rawArgs.ptr : null));
@@ -348,7 +361,7 @@ package Value rethrown(Value r) @trusted
         throw new JSException("operation on an empty quickjs_ng.Value or Context");
     if (JS_IsException(r.v))
         throw r.ctx.takeException();
-    return r;
+    return move(r); // a returned parameter is otherwise copied (one dup + free per call)
 }
 
 /// UTF-8 contents of a JS value converted to a string, owned by QuickJS (see `Value.toUTF8`).
