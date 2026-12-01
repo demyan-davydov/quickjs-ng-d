@@ -16,6 +16,7 @@ The engine's C sources are bundled and compiled on your machine; nothing is down
 | High-level API: `Runtime`, `Context`, `Value`, `JSException` | done |
 | Classes (`defineClass`), modules (loader, native modules) | done |
 | Compile-time function/class binding (`setGlobalFunction!fn`, `method!fn`, ...), no GC | done |
+| Strings without copying (`Value.toUTF8`, `JSStringRef`) | done |
 | Static linking (`static` configuration, default) | done |
 | `dynamic`, `system` configurations | not implemented |
 | Verified in CI (ldc2, `dub test`): Linux x86_64, Linux ARM64, macOS ARM64, macOS x86_64, Windows x86_64 (MSVC) | yes |

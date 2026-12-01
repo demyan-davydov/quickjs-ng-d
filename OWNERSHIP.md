@@ -21,7 +21,7 @@ Consequences
   never the slice. Write callbacks as `(Context c, Value self, scope Value[] a) => ...`.
 - Calls, `eval`, property access and native-callback arguments do not allocate GC memory
   (temporary C strings and >8 arguments use inline buffers or malloc). Remaining GC use:
-  `JSException`, `to!string`, delegate-based native functions (one holder per registration;
+  `JSException`, `to!string` (use `toUTF8` instead, below), delegate-based native functions (one holder per registration;
   compile-time bound ones have none, see below) and D class instances.
 - Cycles QuickJS cannot see leak: do not capture a `Context`/`Value` of context X in a delegate
   registered as a function in X. Use the `Context` argument passed to the delegate instead.
@@ -49,10 +49,18 @@ Consequences
   (methods: `Value fn(Context, T self, scope Value[] args)`; constructors: `T fn(Context, scope Value[] args)`).
 - Typed shape: e.g. `int add(int a, int b)`, `double norm2(Vec self)`, `void setX(Vec self, double x)`,
   `Vec make(double x, double y)`; an optional leading `Context` parameter. JS arguments are converted
-  with `Value.to!P` (missing ones are `undefined`; a `Value` parameter gets the argument as is),
+  with `Value.to!P` (missing ones are `undefined`; a `Value` parameter gets the argument as is;
+  a `ref JSStringRef` / `ref const JSStringRef` parameter gets the string without copying),
   the result with `Context.make` (`void` => `undefined`). The JS `length` defaults to the typed arity.
 - For classes the class id travels in the C function's `magic`; calling a `build!ctor` constructor
   without `new` is rejected by QuickJS with a `TypeError`.
+
+## Strings without copying (`JSStringRef`)
+- `auto s = value.toUTF8();` converts like JS `String(value)` and borrows QuickJS' UTF-8 bytes:
+  `s[]` is a `const(char)[]`, `s.ptr` is NUL-terminated, `s.idup` makes a GC copy. The bytes are
+  freed (`JS_FreeCString`) when `s` is destroyed; `s` keeps its context alive and is not copyable.
+- `s[]` is valid only while `s` lives. With `-preview=dip1000`, `@safe` code cannot let it escape.
+- Formatting functions copy their arguments, so print `s[]`, not `s`.
 
 ## Classes (`quickjs_ng.jsclass`)
 - `ctx.defineClass!T(name, ctor).method(...).property(...).build("Global")` registers a JS class

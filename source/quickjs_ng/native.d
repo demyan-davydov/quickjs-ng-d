@@ -10,13 +10,16 @@
 ///  * typed: any parameter list, optionally starting with `Context` (and, for methods, then the
 ///           receiver `T self`); the remaining parameters are the JS arguments, converted with
 ///           `Value.to!P` (a `Value` parameter receives the argument as is; a missing argument
-///           is `undefined`). The result goes through `Context.make` (`void` => `undefined`).
+///           is `undefined`; a `ref JSStringRef` parameter receives the string without copying).
+///           The result goes through `Context.make` (`void` => `undefined`).
 module quickjs_ng.native;
 
 import quickjs_ng.c_api;
 import quickjs_ng.context;
 import quickjs_ng.value;
-import std.traits : Parameters, ReturnType;
+import std.meta : staticMap;
+import std.traits : Parameters, ParameterIdentifierTuple, ParameterStorageClass,
+    ParameterStorageClassTuple, ReturnType, Unqual;
 
 package:
 
@@ -53,11 +56,16 @@ template defaultArity(alias fn, size_t selfParams, bool raw)
 
 private P argAs(P)(ref Context ctx, JSValue raw)
 {
-    auto v = Value.borrow(ctx, raw);
-    static if (is(P == Value))
-        return v;
+    static if (is(P == JSStringRef))
+        return JSStringRef.convert(ctx, raw); // borrowed UTF-8, no D copy
     else
-        return v.to!P;
+    {
+        auto v = Value.borrow(ctx, raw);
+        static if (is(P == Value))
+            return v;
+        else
+            return v.to!P;
+    }
 }
 
 /// Calls a typed `fn` with arguments converted from `argv`; `self` is the receiver (0 or 1 value).
@@ -65,7 +73,12 @@ auto invokeTyped(alias fn, Self...)(ref Context ctx, int argc, JSValue* argv, Se
 {
     alias P = Parameters!fn;
     enum first = (takesContext!fn ? 1 : 0) + Self.length;
-    alias JSP = P[first .. $];
+    static foreach (i; first .. P.length)
+        static assert(!is(Unqual!(P[i]) == JSStringRef)
+            || (ParameterStorageClassTuple!fn[i] & ParameterStorageClass.ref_),
+            "quickjs: take JSStringRef by `ref` (it is not copyable): parameter `"
+            ~ ParameterIdentifierTuple!fn[i] ~ "` of `" ~ __traits(identifier, fn) ~ "`");
+    alias JSP = staticMap!(Unqual, P[first .. $]); // `ref const JSStringRef` => mutable local
     JSP vals;
     static foreach (i; 0 .. JSP.length)
         vals[i] = argAs!(JSP[i])(ctx, i < argc ? argv[i] : JS_UNDEFINED);

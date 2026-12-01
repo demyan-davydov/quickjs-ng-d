@@ -109,17 +109,22 @@ struct Value
         else static if (isSomeString!T)
         {
             import std.conv : to;
-            size_t len;
-            const(char)* s = JS_ToCStringLen(ctx.handle, &len, v);
-            if (s is null) throw ctx.takeException();
-            scope (exit) JS_FreeCString(ctx.handle, s);
-            return s[0 .. len].idup.to!T;
+            auto s = toUTF8();
+            return s[].idup.to!T;
         }
         else
             static assert(false, "quickjs: cannot convert JS value to " ~ T.stringof);
     }
 
     string toString() @safe { return to!string; }
+
+    /// Converts to a string (JS `String(v)` semantics) WITHOUT copying it into D memory:
+    /// the returned `JSStringRef` borrows QuickJS' UTF-8 bytes and releases them when destroyed.
+    /// Throws `JSException` if the conversion throws (e.g. a Symbol).
+    JSStringRef toUTF8() @trusted
+    {
+        return JSStringRef.convert(ctx, v);
+    }
 
     // ---- properties ----
 
@@ -199,4 +204,53 @@ struct Value
         return ctx.checked(JS_Call(ctx.handle, v, thisRaw, cast(int) Args.length,
             Args.length ? rawArgs.ptr : null));
     }
+}
+
+/// UTF-8 contents of a JS value converted to a string, owned by QuickJS (see `Value.toUTF8`).
+/// No GC allocation: the bytes are released (`JS_FreeCString`) when this struct is destroyed,
+/// so it is not copyable. `s[]` is valid while `s` lives; with `-preview=dip1000` the compiler
+/// rejects keeping it longer in `@safe` code. Use `s.idup` for an independent D `string`.
+/// Native functions bound at compile time may take a `ref JSStringRef` (or `ref const`) parameter
+/// to receive a string argument without copying.
+struct JSStringRef
+{
+    private Context ctx;
+    private const(char)* p;
+    private size_t len;
+
+    @disable this(this);
+
+    /// Converts a borrowed raw value. Throws `JSException` on failure.
+    package static JSStringRef convert(ref Context ctx, JSValue raw) @trusted
+    {
+        JSStringRef r;
+        r.p = JS_ToCStringLen(ctx.handle, &r.len, raw);
+        if (r.p is null)
+            throw ctx.takeException();
+        r.ctx = ctx;
+        return r;
+    }
+
+    ~this() nothrow @nogc @trusted
+    {
+        if (p !is null)
+            JS_FreeCString(ctx.handle, p);
+    }
+
+    // `return` (not `return scope`) ties the result to the address of this struct, so dip1000
+    // rejects letting it outlive the struct, even through an intermediate variable.
+
+    /// The UTF-8 bytes (no terminating NUL in the slice).
+    const(char)[] opSlice() const return nothrow @nogc @trusted { return p[0 .. len]; }
+
+    /// NUL-terminated pointer for C APIs; valid while this struct lives.
+    @property const(char)* ptr() const return nothrow @nogc @safe { return p; }
+
+    @property size_t length() const nothrow @nogc @safe { return len; }
+
+    bool opEquals(scope const(char)[] s) const nothrow @nogc @safe { return this[] == s; }
+
+    /// An independent copy in GC memory.
+    string idup() const @safe { return this[].idup; }
+    // No toString: formatting functions copy their arguments; print `s[]` instead.
 }
