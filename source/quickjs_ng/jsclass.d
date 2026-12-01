@@ -1,9 +1,16 @@
-/// User-defined JavaScript classes backed by D class instances.
+/// User-defined JavaScript classes backed by D class instances or D structs.
 ///
-/// Ownership: the JS object owns the D object. While the JS object is alive the D object is
-/// registered as a GC root; when QuickJS finalizes the JS object the root is removed and the
-/// D GC may reclaim the instance. D instances must not hold `Value`/`Context` of the same
-/// context (cycle invisible to QuickJS) - use the `Context` argument of callbacks instead.
+/// Ownership: the JS object owns the D object.
+///  * `class T`: while the JS object is alive the instance is a GC root; when QuickJS finalizes
+///    the JS object the root is removed and the D GC may reclaim the instance (later).
+///  * `struct T`: the instance lives in QuickJS memory (`js_malloc`, so it counts against
+///    `setMemoryLimit`), no GC involved; QuickJS' finalizer runs its destructor and frees it,
+///    deterministically. If `T` holds GC pointers its memory is registered with `GC.addRange`.
+///    Struct classes are bound at compile time only (`method!fn`, `property!`, `build!ctor`) and
+///    their functions take the receiver as `ref T`.
+/// D instances must not hold `Value`/`Context` of the same context (cycle invisible to QuickJS;
+/// struct destructors also run inside QuickJS finalizers, where calling into JS is not allowed).
+/// Use the `Context` argument of callbacks instead.
 module quickjs_ng.jsclass;
 
 import quickjs_ng.c_api;
@@ -13,6 +20,8 @@ import quickjs_ng.value;
 import quickjs_ng.util;
 import quickjs_ng.native;
 import core.memory : GC;
+import core.lifetime : moveEmplace;
+import std.traits : hasIndirections;
 
 /// `args` is valid only during the call (see `NativeFunction`).
 alias CtorFn(T) = T delegate(Context ctx, scope Value[] args);
@@ -36,31 +45,81 @@ struct JSClass(T)
     Value constructor;
     Value prototype;
 
-    /// Creates a JS object that owns `obj`.
+    /// Creates a JS object that owns `obj` (for a struct: moved into QuickJS memory).
     Value wrap(Context ctx, T obj) @trusted
     {
         auto proto = JS_GetClassProto(ctx.handle, id);
         auto o = JS_NewObjectProtoClass(ctx.handle, proto, id);
         JS_FreeValue(ctx.handle, proto);
         auto v = ctx.checked(o);
-        attach(v.raw, obj);
+        static if (is(T == class))
+            attach(v.raw, obj);
+        else
+            attachStruct(ctx, v.raw, obj);
         return v;
     }
 
-    /// Returns the D object or null if `v` is not an instance of this class.
-    T tryUnwrap(Value v) nothrow @nogc @trusted // JS_GetOpaque checks the class id
+    static if (is(T == class))
     {
-        return cast(T) JS_GetOpaque(v.raw, id);
+        /// Returns the D object or null if `v` is not an instance of this class.
+        T tryUnwrap(Value v) nothrow @nogc @trusted // JS_GetOpaque checks the class id
+        {
+            return cast(T) JS_GetOpaque(v.raw, id);
+        }
+
+        /// Returns the D object or throws a JS-style TypeError.
+        T unwrap(Value v) @safe
+        {
+            auto t = tryUnwrap(v);
+            if (t is null)
+                throw new JSException("object is not an instance of the expected class", "TypeError");
+            return t;
+        }
+    }
+    else
+    {
+        /// Returns a handle to the struct inside `v` (`isNull` if `v` is not an instance).
+        ClassRef!T tryUnwrap(Value v) nothrow @nogc @trusted // JS_GetOpaque checks the class id
+        {
+            ClassRef!T r;
+            r.p = cast(T*) JS_GetOpaque(v.raw, id);
+            if (r.p !is null)
+                r.obj = v;
+            return r;
+        }
+
+        /// Returns a handle to the struct inside `v` or throws a JS-style TypeError.
+        ClassRef!T unwrap(Value v) @safe
+        {
+            auto r = tryUnwrap(v);
+            if (r.isNull)
+                throw new JSException("object is not an instance of the expected class", "TypeError");
+            return r;
+        }
+    }
+}
+
+/// Access to the D struct owned by a JS object (from `JSClass!T.unwrap`). Holds a reference to
+/// the JS object, so the struct stays alive as long as any copy of the handle. `ref T get()`
+/// (also via `alias this`) is valid while the handle lives; with `-preview=dip1000` `@safe` code
+/// cannot keep it longer.
+struct ClassRef(T) if (is(T == struct))
+{
+    private Value obj;
+    private T* p;
+
+    @property bool isNull() const nothrow @nogc @safe { return p is null; }
+
+    ref T get() return nothrow @nogc @trusted
+    {
+        assert(p !is null, "quickjs: null ClassRef");
+        return *p;
     }
 
-    /// Returns the D object or throws a JS-style TypeError.
-    T unwrap(Value v) @safe
-    {
-        auto t = tryUnwrap(v);
-        if (t is null)
-            throw new JSException("object is not an instance of the expected class", "TypeError");
-        return t;
-    }
+    alias get this;
+
+    /// The owning JS object.
+    @property Value value() nothrow @nogc @safe { return obj; }
 }
 
 private void attach(T)(JSValue jsobj, T obj) nothrow @nogc
@@ -69,8 +128,21 @@ private void attach(T)(JSValue jsobj, T obj) nothrow @nogc
     JS_SetOpaque(jsobj, cast(void*) obj);
 }
 
+/// Moves `obj` into QuickJS memory owned by `jsobj` (freed by `structFinalizer`).
+private void attachStruct(T)(ref Context ctx, JSValue jsobj, ref T obj) @trusted
+{
+    static assert(T.alignof <= 16, "quickjs: struct classes support alignment up to 16");
+    void* mem = js_malloc(ctx.handle, T.sizeof); // counts against the runtime memory limit
+    if (mem is null)
+        throw ctx.takeException(); // the JS object stays without opaque; its finalizer skips it
+    moveEmplace(obj, *cast(T*) mem);
+    static if (hasIndirections!T)
+        GC.addRange(mem, T.sizeof, typeid(T)); // GC pointers inside QuickJS memory
+    JS_SetOpaque(jsobj, mem);
+}
+
 /// Creates the JS object for a constructor call (honours `new.target`, so JS subclasses work).
-private Value newInstance(T)(ref Context ctx, JSContext* raw, JSValue newTarget, JSClassID id, T obj)
+private Value newInstance(T)(ref Context ctx, JSContext* raw, JSValue newTarget, JSClassID id, auto ref T obj)
 {
     JSValue proto = JS_GetPropertyStr(raw, newTarget, "prototype");
     if (!JS_IsObject(proto))
@@ -81,12 +153,39 @@ private Value newInstance(T)(ref Context ctx, JSContext* raw, JSValue newTarget,
     JSValue o = JS_NewObjectProtoClass(raw, proto, id);
     JS_FreeValue(raw, proto);
     auto v = ctx.checked(o);
-    attach(v.raw, obj);
+    static if (is(T == class))
+        attach(v.raw, obj);
+    else
+        attachStruct(ctx, v.raw, obj);
     return v;
 }
 
+private ref T deref(T)(void* p) nothrow @nogc { return *cast(T*) p; }
+
 private extern (C) nothrow
 {
+    /// Finalizer of struct-backed classes: destructor, GC range, QuickJS memory.
+    void structFinalizer(T)(JSRuntime* rt, JSValue val)
+    {
+        JSClassID cid;
+        void* p = JS_GetAnyOpaque(val, &cid);
+        if (p is null)
+            return;
+        try
+            destroy!false(*cast(T*) p);
+        catch (Throwable e)
+            fatalError(e);
+        static if (hasIndirections!T)
+            GC.removeRange(p);
+        js_free_rt(rt, p);
+    }
+
+    /// Constructor of a struct class built without `build!ctor`.
+    JSValue noCtorTramp(JSContext* raw, JSValue newTarget, int argc, JSValue* argv, int magic)
+    {
+        return JS_ThrowTypeError(raw, "this class cannot be constructed from JS");
+    }
+
     void classFinalizer(JSRuntime* rt, JSValue val)
     {
         JSClassID cid;
@@ -137,13 +236,27 @@ private extern (C) nothrow
         if (p is null)
             return JS_EXCEPTION;
         return guarded(raw, (Context ctx) {
-            static if (isRawMethod!(fn, T))
+            static if (is(T == class))
             {
-                auto args = ArgBuf(ctx, argc, argv);
-                return fn(ctx, cast(T) p, args.slice);
+                static if (isRawMethod!(fn, T))
+                {
+                    auto args = ArgBuf(ctx, argc, argv);
+                    return fn(ctx, cast(T) p, args.slice);
+                }
+                else
+                    return invokeToJS!fn(ctx, argc, argv, cast(T) p);
             }
             else
-                return invokeToJS!fn(ctx, argc, argv, cast(T) p);
+            {
+                static assert(checkStructSelf!(fn, T));
+                static if (isRawMethod!(fn, T))
+                {
+                    auto args = ArgBuf(ctx, argc, argv);
+                    return fn(ctx, deref!T(p), args.slice);
+                }
+                else
+                    return invokeToJS!fn(ctx, argc, argv, deref!T(p));
+            }
         });
     }
 
@@ -184,7 +297,8 @@ private extern (C) nothrow
 
 /// Fluent builder: `ctx.defineClass!Point("Point", ctor).method(...).property(...).build("Point")`.
 /// A plain struct (no GC allocation); use it as a temporary chain or as a local variable.
-struct ClassBuilder(T) if (is(T == class))
+/// For a `struct T` only the compile-time members (`method!`, `property!`, `build!`/`build`) exist.
+struct ClassBuilder(T) if (is(T == class) || is(T == struct))
 {
     private Context ctx;
     private const(char)[] name;
@@ -203,7 +317,10 @@ struct ClassBuilder(T) if (is(T == class))
         auto cname = CStr!128(name); // JS_NewClass copies it into an atom
         JSClassDef def;
         def.class_name = cname.ptr;
-        def.finalizer = &classFinalizer;
+        static if (is(T == class))
+            def.finalizer = &classFinalizer;
+        else
+            def.finalizer = &structFinalizer!T;
         if (JS_NewClass(ctx.runtime.handle, id, &def) < 0)
             throw ctx.takeException();
         proto = ctx.newObject();
@@ -211,6 +328,7 @@ struct ClassBuilder(T) if (is(T == class))
         JS_SetClassProto(ctx.handle, id, JS_DupValue(ctx.handle, proto.raw));
     }
 
+    static if (is(T == class))
     private Value closure(scope const(char)[] n, int nargs, Holder!T h, JSCClosure fn) @trusted
     {
         GC.addRoot(cast(void*) h);
@@ -233,7 +351,8 @@ struct ClassBuilder(T) if (is(T == class))
 
     /// Method bound at compile time (no GC allocation): raw
     /// `Value fn(Context, T self, scope Value[] args)` or typed, e.g. `double fn(T self, double k)`
-    /// (an optional leading `Context` is allowed). See `quickjs_ng.native`.
+    /// (an optional leading `Context` is allowed; for a struct `T` the receiver is `ref T self`).
+    /// See `quickjs_ng.native`.
     ref ClassBuilder method(alias fn)(scope const(char)[] n,
         int nargs = defaultArity!(fn, 1, isRawMethod!(fn, T))) return @safe
     {
@@ -266,6 +385,39 @@ struct ClassBuilder(T) if (is(T == class))
                 JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE) < 0)
             throw ctx.takeException();
     }
+
+    /// Like `build`, with the constructor bound at compile time (no GC allocation): raw
+    /// `T fn(Context, scope Value[] args)` or typed, e.g. `T fn(double x, double y)`.
+    /// The `defineClass` delegate constructor, if any, is ignored.
+    JSClass!T build(alias ctor)(scope const(char)[] globalName = null) @safe
+    {
+        return finish(cfunc(name, defaultArity!(ctor, 0, isRawCtor!(ctor, T)), &ctorTrampA!(T, ctor),
+            JSCFunctionEnum.JS_CFUNC_constructor_magic), globalName);
+    }
+
+    private JSClass!T finish(Value ctor, scope const(char)[] globalName) @trusted
+    {
+        JS_SetConstructorBit(ctx.handle, ctor.raw, true);
+        if (JS_SetConstructor(ctx.handle, ctor.raw, proto.raw) < 0)
+            throw ctx.takeException();
+        if (globalName.length)
+            ctx.globalObject()[globalName] = ctor;
+        return JSClass!T(id, ctor, proto);
+    }
+
+    static if (is(T == struct))
+    {
+        /// A struct class without a JS constructor: `new T()` throws a TypeError; create
+        /// instances from D with `JSClass!T.wrap`.
+        JSClass!T build(scope const(char)[] globalName = null) @safe
+        {
+            return finish(cfunc(name, 0, &noCtorTramp, JSCFunctionEnum.JS_CFUNC_constructor_magic),
+                globalName);
+        }
+    }
+
+    // ---- delegate-based members: classes only ----
+    static if (is(T == class)):
 
     ref ClassBuilder method(scope const(char)[] n, int nargs, MethodFn!T fn) return @safe
     {
@@ -306,28 +458,18 @@ struct ClassBuilder(T) if (is(T == class))
         return finish(closure(name, 0, h, &ctorTramp!T), globalName);
     }
 
-    /// Like `build`, with the constructor bound at compile time (no GC allocation): raw
-    /// `T fn(Context, scope Value[] args)` or typed, e.g. `T fn(double x, double y)`.
-    /// The `defineClass` delegate constructor, if any, is ignored.
-    JSClass!T build(alias ctor)(scope const(char)[] globalName = null) @safe
-    {
-        return finish(cfunc(name, defaultArity!(ctor, 0, isRawCtor!(ctor, T)), &ctorTrampA!(T, ctor),
-            JSCFunctionEnum.JS_CFUNC_constructor_magic), globalName);
-    }
-
-    private JSClass!T finish(Value ctor, scope const(char)[] globalName) @trusted
-    {
-        JS_SetConstructorBit(ctx.handle, ctor.raw, true);
-        if (JS_SetConstructor(ctx.handle, ctor.raw, proto.raw) < 0)
-            throw ctx.takeException();
-        if (globalName.length)
-            ctx.globalObject()[globalName] = ctor;
-        return JSClass!T(id, ctor, proto);
-    }
 }
 
 /// `name` must stay valid until `build()` (string literals and `string`s always do).
 ClassBuilder!T defineClass(T)(Context ctx, const(char)[] name, CtorFn!T ctor = null) @safe
+    if (is(T == class))
 {
     return ClassBuilder!T(ctx, name, ctor);
+}
+
+/// A class backed by a D struct living in QuickJS memory (see the module documentation).
+ClassBuilder!T defineClass(T)(Context ctx, const(char)[] name) @safe
+    if (is(T == struct))
+{
+    return ClassBuilder!T(ctx, name, null);
 }

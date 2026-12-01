@@ -18,7 +18,7 @@ import quickjs_ng.c_api;
 import quickjs_ng.context;
 import quickjs_ng.value;
 import std.meta : staticMap;
-import std.traits : Parameters, ReturnType, Unqual;
+import std.traits : Parameters, ParameterStorageClass, ParameterStorageClassTuple, ReturnType, Unqual;
 
 package:
 
@@ -27,10 +27,24 @@ enum isRawFunction(alias fn) = Parameters!fn.length == 3
     && is(Parameters!fn[0] == Context) && is(Parameters!fn[1] == Value)
     && is(Parameters!fn[2] == Value[]) && is(ReturnType!fn == Value);
 
-/// Raw shape of a method of class `T`.
+/// Raw shape of a method of class `T` (for a struct `T`: `ref T self`).
 enum isRawMethod(alias fn, T) = Parameters!fn.length == 3
-    && is(Parameters!fn[0] == Context) && is(Parameters!fn[1] == T)
+    && is(Parameters!fn[0] == Context) && is(Unqual!(Parameters!fn[1]) == T)
     && is(Parameters!fn[2] == Value[]) && is(ReturnType!fn == Value);
+
+/// For a struct-backed class the receiver must be taken by `ref`: a copy would be modified.
+template checkStructSelf(alias fn, T)
+{
+    static if (is(T == struct))
+    {
+        enum selfIndex = takesContext!fn ? 1 : 0;
+        static assert(Parameters!fn.length > selfIndex
+            && (ParameterStorageClassTuple!fn[selfIndex] & ParameterStorageClass.ref_),
+            "quickjs: `" ~ __traits(identifier, fn) ~ "` must take the receiver as `ref "
+            ~ T.stringof ~ "` (or `ref const`)");
+    }
+    enum checkStructSelf = true;
+}
 
 /// Raw shape of a constructor of class `T`.
 enum isRawCtor(alias fn, T) = Parameters!fn.length == 2
@@ -68,7 +82,7 @@ private P argAs(P)(ref Context ctx, JSValue raw)
 }
 
 /// Calls a typed `fn` with arguments converted from `argv`; `self` is the receiver (0 or 1 value).
-auto invokeTyped(alias fn, Self...)(ref Context ctx, int argc, JSValue* argv, Self self)
+auto invokeTyped(alias fn, Self...)(ref Context ctx, int argc, JSValue* argv, auto ref Self self)
 {
     alias P = Parameters!fn;
     enum first = (takesContext!fn ? 1 : 0) + Self.length;
@@ -83,7 +97,7 @@ auto invokeTyped(alias fn, Self...)(ref Context ctx, int argc, JSValue* argv, Se
 }
 
 /// `invokeTyped` plus conversion of the result to a `Value` (empty `Value` => `undefined`).
-Value invokeToJS(alias fn, Self...)(ref Context ctx, int argc, JSValue* argv, Self self)
+Value invokeToJS(alias fn, Self...)(ref Context ctx, int argc, JSValue* argv, auto ref Self self)
 {
     static if (is(ReturnType!fn == void))
     {

@@ -88,6 +88,20 @@ Consequences
 - D instances must not store `Value`/`Context` of the same context (invisible cycle => leak).
 - Calling a class without `new`, or a method on a foreign receiver, throws a JS `TypeError`.
 
+## Struct classes (no GC)
+- `ctx.defineClass!S("S").method!fn(...).property!(get, set)(...).build!ctor("S")` with a D `struct S`:
+  the instance lives in QuickJS memory (`js_malloc`), so it counts against `setMemoryLimit`;
+  QuickJS' finalizer runs `S`'s destructor and frees it as soon as the JS object dies (refcount)
+  or is collected (cycles), and at runtime teardown at the latest.
+- Functions take the receiver as `ref S` / `ref const S` (by value is a compile error).
+  Only compile-time binding exists for struct classes. `build()` without a ctor makes a class that
+  JS cannot construct; create instances from D with `cls.wrap(ctx, S(...))` (moved in).
+- `cls.unwrap(v)` returns a `ClassRef!S`: it holds the JS object (so the struct stays alive) and
+  gives `ref S` access (also via `alias this`); with dip1000 the `ref` cannot outlive the handle.
+- If `S` contains GC pointers (strings, arrays, class references), its memory is registered with
+  `GC.addRange` while the JS object lives. Alignment up to 16 is supported.
+- The destructor runs inside a QuickJS finalizer: it must not call into JS.
+
 ## Modules (`quickjs_ng.jsmodule`)
 - `rt.setModuleLoader(name => source)` supplies ES module source from D (return `null` => `ReferenceError`);
   QuickJS caches modules per context, so the loader runs once per module name.
