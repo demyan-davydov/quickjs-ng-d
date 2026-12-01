@@ -15,6 +15,7 @@ The engine's C sources are bundled and compiled on your machine; nothing is down
 | Low-level C API binding (`quickjs_ng.c_api`) | done |
 | High-level API: `Runtime`, `Context`, `Value`, `JSException` | done |
 | Classes (`defineClass`), modules (loader, native modules) | done |
+| Compile-time function/class binding (`setGlobalFunction!fn`, `method!fn`, ...), no GC | done |
 | Static linking (`static` configuration, default) | done |
 | `dynamic`, `system` configurations | not implemented |
 | Verified in CI (ldc2, `dub test`): Linux x86_64, Linux ARM64, macOS ARM64, macOS x86_64, Windows x86_64 (MSVC) | yes |

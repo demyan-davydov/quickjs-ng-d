@@ -10,6 +10,7 @@ import quickjs_ng.exception;
 import quickjs_ng.runtime;
 import quickjs_ng.value;
 import quickjs_ng.util;
+import quickjs_ng.native;
 import core.stdc.stdlib : calloc, free;
 import core.exception : onOutOfMemoryError;
 import std.traits : isIntegral, isFloatingPoint, isSomeString, isArray;
@@ -158,6 +159,26 @@ struct Context
             throw takeException();
         }
         return Value.adopt(this, f);
+    }
+
+    /// Creates a JS function bound to `fn` at compile time: no GC allocation, no runtime state.
+    /// `fn` is a function (not a capturing delegate) of either shape described in
+    /// `quickjs_ng.native`: raw `Value fn(Context, Value thisVal, scope Value[] args)` or typed,
+    /// e.g. `int add(int a, int b)`. `nargs` (the JS `length`) defaults to the typed arity.
+    Value newFunction(alias fn)(scope const(char)[] name,
+        int nargs = defaultArity!(fn, 0, isRawFunction!fn)) @trusted
+    {
+        auto zname = CStr!128(name);
+        return checked(JS_NewCFunction2(c, &fnTramp!fn, zname.ptr, nargs,
+            JSCFunctionEnum.JS_CFUNC_generic, 0));
+    }
+
+    /// Defines a global function bound at compile time (see `newFunction!fn`).
+    void setGlobalFunction(alias fn)(scope const(char)[] name,
+        int nargs = defaultArity!(fn, 0, isRawFunction!fn)) @safe
+    {
+        auto g = globalObject();
+        g[name] = newFunction!fn(name, nargs);
     }
 
     /// Defines a global function.

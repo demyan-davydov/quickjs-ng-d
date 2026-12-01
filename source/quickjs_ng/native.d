@@ -1,0 +1,119 @@
+/// Compile-time binding of D functions to JavaScript (`newFunction!fn`, `method!fn`, ...).
+///
+/// The function is a template argument, so the C trampoline is generated per function and
+/// needs no runtime state: no holder object, no GC closure, no GC root. Such functions must
+/// not capture local state (use a delegate with the runtime `newFunction` for that).
+///
+/// Two accepted shapes:
+///  * raw:   `Value fn(Context ctx, Value thisVal, scope Value[] args)` (methods:
+///           `Value fn(Context ctx, T self, scope Value[] args)`), exactly like the delegate API;
+///  * typed: any parameter list, optionally starting with `Context` (and, for methods, then the
+///           receiver `T self`); the remaining parameters are the JS arguments, converted with
+///           `Value.to!P` (a `Value` parameter receives the argument as is; a missing argument
+///           is `undefined`). The result goes through `Context.make` (`void` => `undefined`).
+module quickjs_ng.native;
+
+import quickjs_ng.c_api;
+import quickjs_ng.context;
+import quickjs_ng.value;
+import std.traits : Parameters, ReturnType;
+
+package:
+
+/// Raw shape of a free function.
+enum isRawFunction(alias fn) = Parameters!fn.length == 3
+    && is(Parameters!fn[0] == Context) && is(Parameters!fn[1] == Value)
+    && is(Parameters!fn[2] == Value[]) && is(ReturnType!fn == Value);
+
+/// Raw shape of a method of class `T`.
+enum isRawMethod(alias fn, T) = Parameters!fn.length == 3
+    && is(Parameters!fn[0] == Context) && is(Parameters!fn[1] == T)
+    && is(Parameters!fn[2] == Value[]) && is(ReturnType!fn == Value);
+
+/// Raw shape of a constructor of class `T`.
+enum isRawCtor(alias fn, T) = Parameters!fn.length == 2
+    && is(Parameters!fn[0] == Context) && is(Parameters!fn[1] == Value[]) && is(ReturnType!fn : T);
+
+private enum takesContext(alias fn) = Parameters!fn.length > 0 && is(Parameters!fn[0] == Context);
+
+/// Number of JS-visible parameters of a typed function (`selfParams` = 1 for methods).
+template jsArity(alias fn, size_t selfParams)
+{
+    enum jsArity = cast(int) (Parameters!fn.length - (takesContext!fn ? 1 : 0) - selfParams);
+}
+
+/// Default `length` of the JS function.
+template defaultArity(alias fn, size_t selfParams, bool raw)
+{
+    static if (raw)
+        enum defaultArity = 0;
+    else
+        enum defaultArity = jsArity!(fn, selfParams);
+}
+
+private P argAs(P)(ref Context ctx, JSValue raw)
+{
+    auto v = Value.borrow(ctx, raw);
+    static if (is(P == Value))
+        return v;
+    else
+        return v.to!P;
+}
+
+/// Calls a typed `fn` with arguments converted from `argv`; `self` is the receiver (0 or 1 value).
+auto invokeTyped(alias fn, Self...)(ref Context ctx, int argc, JSValue* argv, Self self)
+{
+    alias P = Parameters!fn;
+    enum first = (takesContext!fn ? 1 : 0) + Self.length;
+    alias JSP = P[first .. $];
+    JSP vals;
+    static foreach (i; 0 .. JSP.length)
+        vals[i] = argAs!(JSP[i])(ctx, i < argc ? argv[i] : JS_UNDEFINED);
+    static if (takesContext!fn)
+        return fn(ctx, self, vals);
+    else
+        return fn(self, vals);
+}
+
+/// `invokeTyped` plus conversion of the result to a `Value` (empty `Value` => `undefined`).
+Value invokeToJS(alias fn, Self...)(ref Context ctx, int argc, JSValue* argv, Self self)
+{
+    static if (is(ReturnType!fn == void))
+    {
+        invokeTyped!fn(ctx, argc, argv, self);
+        return Value.init;
+    }
+    else static if (is(ReturnType!fn == Value))
+        return invokeTyped!fn(ctx, argc, argv, self);
+    else
+        return ctx.make(invokeTyped!fn(ctx, argc, argv, self));
+}
+
+/// Class ids are 16-bit in QuickJS; the C function `magic` is int16: store the bits as is.
+int encodeClassId(JSClassID id) nothrow @nogc @safe
+{
+    assert(id <= ushort.max);
+    return cast(short) cast(ushort) id;
+}
+
+JSClassID decodeClassId(int magic) nothrow @nogc @safe
+{
+    return cast(ushort) cast(short) magic;
+}
+
+extern (C) nothrow:
+
+/// Trampoline of a free function bound by `newFunction!fn`.
+JSValue fnTramp(alias fn)(JSContext* raw, JSValue thisVal, int argc, JSValue* argv)
+{
+    return guarded(raw, (Context ctx) {
+        static if (isRawFunction!fn)
+        {
+            auto self = Value.borrow(ctx, thisVal);
+            auto args = ArgBuf(ctx, argc, argv);
+            return fn(ctx, self, args.slice);
+        }
+        else
+            return invokeToJS!fn(ctx, argc, argv);
+    });
+}

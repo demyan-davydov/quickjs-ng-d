@@ -21,7 +21,8 @@ Consequences
   never the slice. Write callbacks as `(Context c, Value self, scope Value[] a) => ...`.
 - Calls, `eval`, property access and native-callback arguments do not allocate GC memory
   (temporary C strings and >8 arguments use inline buffers or malloc). Remaining GC use:
-  `JSException`, `to!string`, delegates/holders of native functions and D class instances.
+  `JSException`, `to!string`, delegate-based native functions (one holder per registration;
+  compile-time bound ones have none, see below) and D class instances.
 - Cycles QuickJS cannot see leak: do not capture a `Context`/`Value` of context X in a delegate
   registered as a function in X. Use the `Context` argument passed to the delegate instead.
 - Threads: QuickJS is not thread-safe. Refcounts here are non-atomic: use a runtime and everything
@@ -38,6 +39,20 @@ Consequences
   dflags would apply to your whole project). CI runs the tests in both modes.
 - Under dip1000 a callback typed `Value[] a` (without `scope`) no longer converts to
   `NativeFunction`; add `scope`.
+
+## Compile-time binding (`quickjs_ng.native`)
+- `ctx.setGlobalFunction!fn(name)`, `ctx.newFunction!fn(name)`, and on classes `method!fn(name)`,
+  `property!(getter)(name)`, `property!(getter, setter)(name)`, `build!ctor(globalName)` bind a
+  D function at compile time: no holder, no GC closure, no GC root, nothing allocated per call.
+- `fn` is a function, not a capturing delegate (use the delegate overloads to capture state).
+- Raw shape, same as the delegate API: `Value fn(Context, Value thisVal, scope Value[] args)`
+  (methods: `Value fn(Context, T self, scope Value[] args)`; constructors: `T fn(Context, scope Value[] args)`).
+- Typed shape: e.g. `int add(int a, int b)`, `double norm2(Vec self)`, `void setX(Vec self, double x)`,
+  `Vec make(double x, double y)`; an optional leading `Context` parameter. JS arguments are converted
+  with `Value.to!P` (missing ones are `undefined`; a `Value` parameter gets the argument as is),
+  the result with `Context.make` (`void` => `undefined`). The JS `length` defaults to the typed arity.
+- For classes the class id travels in the C function's `magic`; calling a `build!ctor` constructor
+  without `new` is rejected by QuickJS with a `TypeError`.
 
 ## Classes (`quickjs_ng.jsclass`)
 - `ctx.defineClass!T(name, ctor).method(...).property(...).build("Global")` registers a JS class
