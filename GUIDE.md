@@ -80,8 +80,9 @@ auto e = collectException!JSException(ctx.eval("null.x"));
 assert(e.jsName == "TypeError");
 ```
 
-D exceptions thrown inside native functions become JS exceptions; a `JSException` coming from JS
-re-throws the original JS value. A D `Error` (assert, range violation) aborts the process.
+D exceptions thrown inside native functions become JS exceptions. A `JSException` that came from
+JS during the same callback re-throws the original JS value (same object); otherwise an equivalent
+error of the same class is rebuilt. A D `Error` (assert, range violation) aborts the process.
 
 ### Without exceptions: the `try*` API
 

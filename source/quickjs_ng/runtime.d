@@ -11,6 +11,11 @@ import quickjs_ng.c_api;
 import quickjs_ng.context;
 import quickjs_ng.exception;
 import core.stdc.stdlib : malloc, free;
+import core.atomic : atomicOp;
+
+// Exception tokens are unique per process (not per runtime): a JSException of one runtime must
+// never match the stashed exception of another one.
+private shared ulong tokenCounter;
 
 struct Runtime
 {
@@ -18,11 +23,12 @@ struct Runtime
     {
         JSRuntime* rt;
         size_t refs;
-        // The last JS exception converted to a JSException (owned reference), so that the same
-        // JS value can be re-thrown if that JSException propagates back into JS.
+        // The last JS exception converted to a JSException while a native callback runs (owned
+        // reference), so that the same JS value can be re-thrown if that JSException propagates
+        // back into JS. Released when the outermost callback returns.
         JSValue lastException;
         ulong lastToken;
-        ulong tokenCounter;
+        int callbackDepth;
     }
 
     private Payload* p;
@@ -53,7 +59,7 @@ struct Runtime
         pl.refs = 1;
         pl.lastException = JS_UNDEFINED;
         pl.lastToken = 0;
-        pl.tokenCounter = 0;
+        pl.callbackDepth = 0;
         JS_SetRuntimeOpaque(rt, pl); // lets native callbacks recover a Runtime handle
         r.p = pl;
         return r;
@@ -90,29 +96,61 @@ struct Runtime
     /// Raw handle (borrowed; valid while any copy of this Runtime lives).
     @property JSRuntime* handle() nothrow @nogc @trusted { return p ? p.rt : null; }
 
-    /// Keeps `ex` (an owned reference from context `c`) as the last taken exception and
-    /// returns its token (0 if this Runtime is empty: the value is then just released).
-    package ulong stashException(JSContext* c, JSValue ex) nothrow @nogc @trusted
+    // ---- exception identity across native callbacks (raw-runtime helpers, no refcounting) ----
+
+    private static Payload* payloadOf(JSRuntime* rt) nothrow @nogc @trusted
     {
-        if (p is null)
+        return rt !is null ? cast(Payload*) JS_GetRuntimeOpaque(rt) : null;
+    }
+
+    /// A native callback starts running in `rt`.
+    package static void enterCallback(JSRuntime* rt) nothrow @nogc @trusted
+    {
+        if (auto pl = payloadOf(rt))
+            ++pl.callbackDepth;
+    }
+
+    /// A native callback returns: when the outermost one does, the stashed exception (if any)
+    /// is released, so thrown objects are not kept alive longer than the callbacks that saw them.
+    package static void leaveCallback(JSRuntime* rt) nothrow @nogc @trusted
+    {
+        auto pl = payloadOf(rt);
+        if (pl is null || --pl.callbackDepth > 0)
+            return;
+        pl.callbackDepth = 0;
+        JSValue v = pl.lastException;
+        pl.lastException = JS_UNDEFINED;
+        pl.lastToken = 0;
+        JS_FreeValueRT(rt, v);
+    }
+
+    /// Takes `ex` (an owned reference from context `c`): inside a native callback it is kept as
+    /// the last taken exception and its process-unique token returned; otherwise (no callback
+    /// could re-throw it) it is released and 0 returned.
+    package static ulong stashException(JSContext* c, JSValue ex) nothrow @nogc @trusted
+    {
+        auto pl = payloadOf(JS_GetRuntime(c));
+        if (pl is null || pl.callbackDepth <= 0)
         {
             JS_FreeValue(c, ex);
             return 0;
         }
-        JS_FreeValueRT(p.rt, p.lastException);
-        p.lastException = ex;
-        p.lastToken = ++p.tokenCounter;
-        return p.lastToken;
+        JSValue old = pl.lastException;
+        pl.lastException = ex;
+        pl.lastToken = atomicOp!"+="(tokenCounter, 1);
+        JS_FreeValueRT(pl.rt, old);
+        return pl.lastToken;
     }
 
-    /// Gives back (ownership of) the stashed exception if `token` still identifies it.
-    package bool takeStashedException(ulong token, out JSValue ex) nothrow @nogc @trusted
+    /// Gives back (ownership of) the exception stashed in `rt` if `token` identifies it.
+    package static bool takeStashedException(JSRuntime* rt, ulong token, out JSValue ex) nothrow @nogc @trusted
     {
-        if (p is null || token == 0 || token != p.lastToken)
+        auto pl = payloadOf(rt);
+        if (pl is null || token == 0 || token != pl.lastToken)
             return false;
-        ex = p.lastException;
-        p.lastException = JS_UNDEFINED;
-        p.lastToken = 0;
+        ex = pl.lastException;
+        pl.lastException = JS_UNDEFINED;
+        pl.lastToken = 0;
         return true;
     }
 

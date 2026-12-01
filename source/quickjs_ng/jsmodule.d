@@ -22,6 +22,9 @@ private extern (C) nothrow
     {
         import core.stdc.string : strlen;
         auto load = pinned!ModuleLoader(opaque);
+        auto rt = JS_GetRuntime(raw);
+        Runtime.enterCallback(rt);
+        scope (exit) Runtime.leaveCallback(rt);
         string name = moduleName[0 .. strlen(moduleName)].idup;
         try
         {
@@ -126,7 +129,9 @@ void defineNativeModule(Context ctx, scope const(char)[] name, scope const(char[
 /// pending exception) or it is still pending. Non-promises are returned unchanged.
 Value trySettle(Context ctx, Value p) nothrow @nogc @trusted
 {
-    if (!ctx || !p.isValid || p.isException)
+    if (!ctx)
+        return Value.init; // nothing can settle `p` here: the throwing form reports an empty Context
+    if (!p.isValid || p.isException)
         return p;
     Context failed;
     if (ctx.runtime.tryExecutePendingJobs(failed) < 0)

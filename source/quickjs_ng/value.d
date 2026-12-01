@@ -202,8 +202,7 @@ struct Value
             ctx.throwError("operation with an empty Atom", "TypeError");
             return false;
         }
-        auto ac = (cast(Atom*) &name).ctx.handle;
-        if (ac != ctx.handle && JS_GetRuntime(ac) != JS_GetRuntime(ctx.handle))
+        if (!sameRuntime((cast(Atom*) &name).ctx.handle, ctx.handle))
         {
             ctx.throwError("the Atom belongs to another QuickJS runtime", "TypeError");
             return false;
@@ -375,7 +374,7 @@ struct Value
                 // borrowed as is: the argument outlives the call, no copy needed
                 if (!args[i].usable)
                     return args[i]; // exception (pending) or an empty argument
-                if (JS_GetRuntime(args[i].ctx.handle) != JS_GetRuntime(ctx.handle))
+                if (!sameRuntime(args[i].ctx.handle, ctx.handle))
                     return ctx.throwError("the value belongs to another QuickJS runtime", "TypeError");
                 rawArgs[i] = args[i].v;
             }
@@ -390,6 +389,13 @@ struct Value
         return Value.adopt(ctx, JS_Call(ctx.handle, v, thisRaw, cast(int) Args.length,
             Args.length ? rawArgs.ptr : null));
     }
+}
+
+/// Whether two raw contexts belong to the same runtime. The common case (same context) is a
+/// pointer comparison; only different contexts cost the C calls.
+package bool sameRuntime(JSContext* a, JSContext* b) nothrow @nogc @trusted
+{
+    return a is b || (a !is null && b !is null && JS_GetRuntime(a) == JS_GetRuntime(b));
 }
 
 /// Converts a borrowed raw value to bool / integral / floating point with JS semantics,
@@ -567,7 +573,9 @@ struct Atom
     {
         if (a != rhs.a)
             return false;
-        auto c1 = (cast(Atom*) &this).ctx.handle, c2 = (cast(Atom*) &rhs).ctx.handle;
-        return c1 is c2 || (c1 !is null && c2 !is null && JS_GetRuntime(c1) == JS_GetRuntime(c2));
+        return sameRuntime((cast(Atom*) &this).ctx.handle, (cast(Atom*) &rhs).ctx.handle);
     }
+
+    /// Equal Atoms have equal atom numbers, so the number is a valid hash (Atoms can be AA keys).
+    size_t toHash() const nothrow @nogc @safe { return a; }
 }

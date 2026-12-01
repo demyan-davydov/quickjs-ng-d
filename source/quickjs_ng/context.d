@@ -139,7 +139,7 @@ struct Context
         {
             // A value of another runtime must never reach this one's C API (memory corruption);
             // other contexts of the same runtime are fine.
-            if (x.isValid && !x.isException && JS_GetRuntime(x.contextHandle) != JS_GetRuntime(c))
+            if (x.isValid && !x.isException && !sameRuntime(x.contextHandle, c))
                 return throwError("the value belongs to another QuickJS runtime", "TypeError");
             return x; // copy => dup
         }
@@ -317,9 +317,10 @@ void closureFinalizer(void* opaque)
 }
 
 /// Throws a new JS error `name(msg)` in `raw` and returns JS_EXCEPTION. `name` is looked up as a
-/// global constructor (so built-in and custom global error classes keep their class), falling
-/// back to `Error`. The error is constructed directly: no 256-byte formatting limit as in
-/// JS_ThrowTypeError & co, and the message is passed as is (UTF-8, any length).
+/// global constructor so that built-in and custom global error classes keep their class; only
+/// error classes (`Error` or a constructor whose `prototype` inherits from `Error.prototype`) are
+/// used, anything else falls back to `Error`. The error is constructed directly: no 256-byte
+/// formatting limit as in JS_ThrowTypeError & co, and the message is passed as is (any length).
 JSValue throwJS(JSContext* raw, scope const(char)[] name, scope const(char)[] msg) @nogc
 {
     JSValue m = JS_NewStringLen(raw, msg.ptr, msg.length);
@@ -329,16 +330,43 @@ JSValue throwJS(JSContext* raw, scope const(char)[] name, scope const(char)[] ms
     JSValue global = JS_GetGlobalObject(raw);
     scope (exit) JS_FreeValue(raw, global);
 
-    JSValue ctor = lookupConstructor(raw, global, name.length ? name : "Error");
-    if (JS_IsUndefined(ctor))
-        ctor = lookupConstructor(raw, global, "Error");
-    if (JS_IsUndefined(ctor)) // Error itself was removed from the global object
+    JSValue errorCtor = lookupConstructor(raw, global, "Error");
+    if (JS_IsUndefined(errorCtor)) // Error itself was removed from the global object
         return JS_ThrowPlainError(raw, "%.*s", cast(int) msg.length, msg.ptr);
+    scope (exit) JS_FreeValue(raw, errorCtor);
+
+    JSValue ctor = JS_UNDEFINED;
+    if (name.length && name != "Error")
+    {
+        ctor = lookupConstructor(raw, global, name);
+        if (!JS_IsUndefined(ctor) && !isErrorClass(raw, ctor, errorCtor))
+        {
+            JS_FreeValue(raw, ctor);
+            ctor = JS_UNDEFINED;
+        }
+    }
     scope (exit) JS_FreeValue(raw, ctor);
-    JSValue err = JS_CallConstructor(raw, ctor, 1, &m);
+    JSValue err = JS_CallConstructor(raw, JS_IsUndefined(ctor) ? errorCtor : ctor, 1, &m);
     if (JS_IsException(err))
         return JS_EXCEPTION; // the constructor threw: that exception is pending
     return JS_Throw(raw, err);
+}
+
+/// Whether `ctor.prototype instanceof Error` (TypeError, custom `class E extends Error`, ...).
+/// A failed check counts as "no" and its exception is cleared.
+private bool isErrorClass(JSContext* raw, JSValue ctor, JSValue errorCtor) @nogc
+{
+    JSValue proto = JS_GetPropertyStr(raw, ctor, "prototype");
+    if (JS_IsException(proto))
+    {
+        JS_FreeValue(raw, JS_GetException(raw));
+        return false;
+    }
+    const r = JS_IsInstanceOf(raw, proto, errorCtor);
+    JS_FreeValue(raw, proto);
+    if (r < 0)
+        JS_FreeValue(raw, JS_GetException(raw));
+    return r == 1;
 }
 
 /// `global[name]` if it is a constructor, else undefined (a failed lookup is cleared).
@@ -374,7 +402,7 @@ JSValue throwToJS(JSContext* raw, Throwable t)
     if (auto je = cast(JSException) t)
     {
         JSValue orig;
-        if (Runtime.fromRaw(JS_GetRuntime(raw)).takeStashedException(je.jsToken, orig))
+        if (Runtime.takeStashedException(JS_GetRuntime(raw), je.jsToken, orig))
             return JS_Throw(raw, orig);
         return throwJS(raw, je.jsName, je.msg);
     }
@@ -431,7 +459,7 @@ JSException makeException(JSContext* c) nothrow
             ~ "its exception was already taken)");
     JSValue ex = JS_GetException(c);
     auto e = exceptionFromValue(c, ex);
-    e.jsToken = Runtime.fromRaw(JS_GetRuntime(c)).stashException(c, ex); // takes `ex`
+    e.jsToken = Runtime.stashException(c, ex); // takes `ex`
     return e;
 }
 
@@ -457,13 +485,16 @@ JSException exceptionFromValue(JSContext* c, JSValue ex) nothrow
 /// pending JS exception. Returns the owned JSValue result (JS_UNDEFINED for an empty Value).
 JSValue guarded(JSContext* raw, scope Value delegate(ref Context ctx) body) nothrow
 {
+    auto rt = JS_GetRuntime(raw);
+    Runtime.enterCallback(rt);
+    scope (exit) Runtime.leaveCallback(rt);
     try
     {
         auto ctx = Context.fromRaw(raw);
         Value r = body(ctx);
         if (!r.isValid)
             return JS_UNDEFINED;
-        if (!r.isException && JS_GetRuntime(r.contextHandle) != JS_GetRuntime(raw))
+        if (!r.isException && !sameRuntime(r.contextHandle, raw))
             return throwJS(raw, "TypeError", "a native function returned a value of another QuickJS runtime");
         return r.take();
     }

@@ -45,10 +45,12 @@ The rules behind the high-level API. How to use it: [GUIDE.md](GUIDE.md).
 - JS exceptions become `JSException` (plain strings, no JS handles: safe to keep and let the GC
   collect). Nothing unwinds through C frames: native callbacks convert a D `Exception` into a JS
   exception; a D `Error` (assert, range violation, ...) prints a message and aborts the process.
-- A `JSException` leaving a native callback re-throws the ORIGINAL JS value when it is the last
-  exception taken in that runtime (the runtime keeps one reference to it). Otherwise (e.g. created
-  in D) the error is rebuilt: `jsName` is looked up as a global constructor (fallback `Error`) and
-  the message is kept in full.
+- A `JSException` leaving a native callback re-throws the ORIGINAL JS value when it was taken
+  during that callback and is the last exception taken in that runtime: while native callbacks run,
+  the runtime keeps one reference to the last taken exception, released when the outermost callback
+  returns (outside callbacks nothing is kept, so thrown objects die normally). Otherwise (e.g.
+  created in D) the error is rebuilt: `jsName` is used if it names a global error class (`Error` or
+  a subclass), else `Error`; the message is kept in full.
 - In the `try*` API a failure is a Value with `isException` set and the exception pending in its
   context. It is a one-shot signal: once the exception was taken, throwing from that Value reports
   "no pending JS exception" (or the newer pending one, if another operation failed since).

@@ -130,7 +130,7 @@ struct JSClass(T)
     private bool sameRuntime(JSContext* c) nothrow @nogc @trusted
     {
         auto own = constructor.contextHandle;
-        return c !is null && own !is null && JS_GetRuntime(c) == JS_GetRuntime(own);
+        return c !is null && own !is null && quickjs_ng.value.sameRuntime(c, own);
     }
 
     /// Creates a JS object that owns `obj` (for a struct: moved into QuickJS memory).
