@@ -6,7 +6,7 @@ void main()
     auto runtime = Runtime.create();
     auto context = runtime.createContext();
 
-    context.setGlobalFunction("greet", 1, (Context c, Value self, Value[] a) =>
+    context.setGlobalFunction("greet", 1, (Context c, Value self, scope Value[] a) =>
         c.make("Привет, " ~ a[0].to!string ~ "!"));
 
     writeln(context.eval("1 + 2").to!int);

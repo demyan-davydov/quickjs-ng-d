@@ -36,7 +36,7 @@ struct JSClass(T)
     Value prototype;
 
     /// Creates a JS object that owns `obj`.
-    Value wrap(Context ctx, T obj)
+    Value wrap(Context ctx, T obj) @trusted
     {
         auto proto = JS_GetClassProto(ctx.handle, id);
         auto o = JS_NewObjectProtoClass(ctx.handle, proto, id);
@@ -47,13 +47,13 @@ struct JSClass(T)
     }
 
     /// Returns the D object or null if `v` is not an instance of this class.
-    T tryUnwrap(Value v) nothrow @nogc
+    T tryUnwrap(Value v) nothrow @nogc @trusted // JS_GetOpaque checks the class id
     {
         return cast(T) JS_GetOpaque(v.raw, id);
     }
 
     /// Returns the D object or throws a JS-style TypeError.
-    T unwrap(Value v)
+    T unwrap(Value v) @safe
     {
         auto t = tryUnwrap(v);
         if (t is null)
@@ -153,7 +153,7 @@ struct ClassBuilder(T) if (is(T == class))
 
     @disable this(this);
 
-    this(Context c, const(char)[] className, CtorFn!T ctor)
+    this(Context c, const(char)[] className, CtorFn!T ctor) @trusted
     {
         ctx = c;
         name = className;
@@ -170,7 +170,7 @@ struct ClassBuilder(T) if (is(T == class))
         JS_SetClassProto(ctx.handle, id, JS_DupValue(ctx.handle, proto.raw));
     }
 
-    private Value closure(scope const(char)[] n, int nargs, Holder!T h, JSCClosure fn)
+    private Value closure(scope const(char)[] n, int nargs, Holder!T h, JSCClosure fn) @trusted
     {
         GC.addRoot(cast(void*) h);
         auto zn = CStr!128(n);
@@ -183,7 +183,7 @@ struct ClassBuilder(T) if (is(T == class))
         return Value.adopt(ctx, f);
     }
 
-    ref ClassBuilder method(scope const(char)[] n, int nargs, MethodFn!T fn) return
+    ref ClassBuilder method(scope const(char)[] n, int nargs, MethodFn!T fn) return @safe
     {
         auto h = new Holder!T;
         h.id = id;
@@ -193,7 +193,7 @@ struct ClassBuilder(T) if (is(T == class))
     }
 
     /// Accessor property; pass `null` as setter for read-only.
-    ref ClassBuilder property(scope const(char)[] n, GetterFn!T getter, SetterFn!T setter = null) return
+    ref ClassBuilder property(scope const(char)[] n, GetterFn!T getter, SetterFn!T setter = null) return @trusted
     {
         auto gh = new Holder!T;
         gh.id = id;
@@ -221,7 +221,7 @@ struct ClassBuilder(T) if (is(T == class))
     }
 
     /// Creates the constructor function; optionally defines it as a global.
-    JSClass!T build(scope const(char)[] globalName = null)
+    JSClass!T build(scope const(char)[] globalName = null) @trusted
     {
         auto h = new Holder!T;
         h.id = id;
@@ -237,7 +237,7 @@ struct ClassBuilder(T) if (is(T == class))
 }
 
 /// `name` must stay valid until `build()` (string literals and `string`s always do).
-ClassBuilder!T defineClass(T)(Context ctx, const(char)[] name, CtorFn!T ctor = null)
+ClassBuilder!T defineClass(T)(Context ctx, const(char)[] name, CtorFn!T ctor = null) @safe
 {
     return ClassBuilder!T(ctx, name, ctor);
 }

@@ -76,7 +76,7 @@ private extern (C) nothrow
 /// Installs a loader that supplies module sources from D. Replaces a previous loader.
 /// Imports are normalized by QuickJS' default resolver (relative names are resolved
 /// against the importer).
-void setModuleLoader(ref Runtime rt, ModuleLoader loader)
+void setModuleLoader(ref Runtime rt, ModuleLoader loader) @trusted
 {
     auto h = new LoaderHolder;
     h.load = loader;
@@ -91,9 +91,9 @@ struct NativeExports
     private Context ctx;
     private JSModuleDef* m;
 
-    @property Context context() { return ctx; }
+    @property Context context() nothrow @nogc @safe { return ctx; }
 
-    void set(T)(scope const(char)[] name, auto ref T value)
+    void set(T)(scope const(char)[] name, auto ref T value) @trusted
     {
         auto v = ctx.make(value);
         auto zn = CStr!128(name);
@@ -108,7 +108,7 @@ alias NativeModuleInit = void delegate(ref NativeExports exports);
 /// sets; `init` runs lazily when the module is first instantiated by an import.
 /// Note: a module is registered per context.
 void defineNativeModule(Context ctx, scope const(char)[] name, scope const(char[])[] exportNames,
-    NativeModuleInit init)
+    NativeModuleInit init) @trusted
 {
     auto zname = CStr!128(name);
     auto m = JS_NewCModule(ctx.handle, zname.ptr, &nativeModuleInit);
@@ -134,7 +134,7 @@ void defineNativeModule(Context ctx, scope const(char)[] name, scope const(char[
 
 /// Runs pending jobs and unwraps a promise: returns its value or throws `JSException`
 /// if it was rejected. Non-promises are returned unchanged.
-Value settle(Context ctx, Value p)
+Value settle(Context ctx, Value p) @trusted
 {
     auto rt = ctx.runtime;
     rt.executePendingJobs();
@@ -156,13 +156,13 @@ Value settle(Context ctx, Value p)
 }
 
 /// Evaluates module source and waits for its completion; throws if it failed.
-Value runModule(Context ctx, scope const(char)[] code, scope const(char)[] name = "<module>")
+Value runModule(Context ctx, scope const(char)[] code, scope const(char)[] name = "<module>") @safe
 {
     return settle(ctx, ctx.evalModule(code, name));
 }
 
 /// Imports module `name` (via the loader or a native module) and returns its namespace object.
-Value importModule(Context ctx, scope const(char)[] name)
+Value importModule(Context ctx, scope const(char)[] name) @trusted
 {
     auto zname = CStr!256(name);
     auto p = ctx.checked(JS_LoadModule(ctx.handle, "", zname.ptr, JS_UNDEFINED));

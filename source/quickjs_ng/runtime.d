@@ -23,7 +23,7 @@ struct Runtime
     private Payload* p;
 
     /// Creates a new runtime. Throws on out-of-memory.
-    static Runtime create()
+    static Runtime create() @trusted
     {
         auto rt = JS_NewRuntime();
         if (rt is null)
@@ -51,13 +51,13 @@ struct Runtime
         return r;
     }
 
-    this(ref return scope Runtime rhs) nothrow @nogc
+    this(ref return scope Runtime rhs) nothrow @nogc @trusted
     {
         p = rhs.p;
         if (p) ++p.refs;
     }
 
-    ~this() nothrow @nogc
+    ~this() nothrow @nogc @trusted
     {
         if (p !is null && --p.refs == 0)
         {
@@ -67,25 +67,25 @@ struct Runtime
         p = null;
     }
 
-    bool opCast(T : bool)() const nothrow @nogc { return p !is null; }
+    bool opCast(T : bool)() const nothrow @nogc @safe { return p !is null; }
 
     /// Raw handle (borrowed; valid while any copy of this Runtime lives).
-    @property JSRuntime* handle() nothrow @nogc { return p ? p.rt : null; }
+    @property JSRuntime* handle() nothrow @nogc @trusted { return p ? p.rt : null; }
 
-    Context createContext() { return Context(this); }
+    Context createContext() @safe { return Context(this); }
 
-    void setMemoryLimit(size_t bytes) nothrow @nogc { JS_SetMemoryLimit(handle, bytes); }
-    void setMaxStackSize(size_t bytes) nothrow @nogc { JS_SetMaxStackSize(handle, bytes); }
-    void setGCThreshold(size_t bytes) nothrow @nogc { JS_SetGCThreshold(handle, bytes); }
-    void runGC() nothrow @nogc { JS_RunGC(handle); }
+    void setMemoryLimit(size_t bytes) nothrow @nogc @trusted { JS_SetMemoryLimit(handle, bytes); }
+    void setMaxStackSize(size_t bytes) nothrow @nogc @trusted { JS_SetMaxStackSize(handle, bytes); }
+    void setGCThreshold(size_t bytes) nothrow @nogc @trusted { JS_SetGCThreshold(handle, bytes); }
+    void runGC() nothrow @nogc @trusted { JS_RunGC(handle); }
     /// Enables QuickJS leak reports printed by JS_FreeRuntime (testing aid).
-    void setDumpFlags(ulong flags) nothrow @nogc { JS_SetDumpFlags(handle, flags); }
+    void setDumpFlags(ulong flags) nothrow @nogc @trusted { JS_SetDumpFlags(handle, flags); }
 
-    bool isJobPending() nothrow @nogc { return JS_IsJobPending(handle); }
+    bool isJobPending() nothrow @nogc @trusted { return JS_IsJobPending(handle); }
 
     /// Runs all pending promise jobs. Returns the number executed;
     /// throws `JSException` if a job threw.
-    int executePendingJobs()
+    int executePendingJobs() @trusted
     {
         int n;
         for (;;)

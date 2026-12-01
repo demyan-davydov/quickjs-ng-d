@@ -24,7 +24,7 @@ struct Context
     private JSContext* c;
     private Runtime rt;
 
-    package this(ref Runtime runtime)
+    package this(ref Runtime runtime) @trusted
     {
         c = JS_NewContext(runtime.handle);
         if (c is null)
@@ -41,30 +41,30 @@ struct Context
         return x;
     }
 
-    this(ref return scope Context rhs) nothrow @nogc
+    this(ref return scope Context rhs) nothrow @nogc @trusted
     {
         c = rhs.c ? JS_DupContext(rhs.c) : null;
         rt = rhs.rt;
     }
 
-    ~this() nothrow @nogc
+    ~this() nothrow @nogc @trusted
     {
         if (c !is null)
             JS_FreeContext(c);
         c = null;
     }
 
-    bool opCast(T : bool)() const nothrow @nogc { return c !is null; }
+    bool opCast(T : bool)() const nothrow @nogc @safe { return c !is null; }
 
     /// Raw handle (borrowed).
-    @property JSContext* handle() nothrow @nogc { return c; }
-    @property Runtime runtime() nothrow @nogc { return rt; }
+    @property JSContext* handle() nothrow @nogc @safe { return c; }
+    @property Runtime runtime() nothrow @nogc @safe { return rt; }
 
     // ---- evaluation ----
 
     /// Evaluates a script. Throws `JSException` on a JS exception.
     Value eval(scope const(char)[] code, scope const(char)[] filename = "<eval>",
-        int flags = JS_EVAL_TYPE_GLOBAL)
+        int flags = JS_EVAL_TYPE_GLOBAL) @trusted
     {
         // JS_Eval needs a NUL-terminated buffer: inline for short code, malloc otherwise.
         auto buf = CStr!1024(code);
@@ -73,12 +73,12 @@ struct Context
     }
 
     /// Evaluates ES module code (returns the module's completion promise/value).
-    Value evalModule(scope const(char)[] code, scope const(char)[] filename = "<module>")
+    Value evalModule(scope const(char)[] code, scope const(char)[] filename = "<module>") @safe
     {
         return eval(code, filename, JS_EVAL_TYPE_MODULE);
     }
 
-    Value parseJSON(scope const(char)[] json, scope const(char)[] filename = "<json>")
+    Value parseJSON(scope const(char)[] json, scope const(char)[] filename = "<json>") @trusted
     {
         auto buf = CStr!1024(json);
         auto fn = CStr!256(filename);
@@ -87,15 +87,15 @@ struct Context
 
     // ---- value construction ----
 
-    Value globalObject() nothrow @nogc { return Value.adopt(this, JS_GetGlobalObject(c)); }
-    Value newObject() { return checked(JS_NewObject(c)); }
-    Value newArray() { return checked(JS_NewArray(c)); }
-    Value undefined() nothrow @nogc { return Value.adopt(this, JS_UNDEFINED); }
-    Value null_() nothrow @nogc { return Value.adopt(this, JS_NULL); }
+    Value globalObject() nothrow @nogc @trusted { return Value.adopt(this, JS_GetGlobalObject(c)); }
+    Value newObject() @trusted { return checked(JS_NewObject(c)); }
+    Value newArray() @trusted { return checked(JS_NewArray(c)); }
+    Value undefined() nothrow @nogc @trusted { return Value.adopt(this, JS_UNDEFINED); }
+    Value null_() nothrow @nogc @trusted { return Value.adopt(this, JS_NULL); }
 
     /// Converts a D value: bool, integers, floating point, strings, `Value`, arrays of those,
     /// `typeof(null)`. Throws `JSException` on failure.
-    Value make(T)(auto ref T x)
+    Value make(T)(auto ref T x) @trusted
     {
         static if (is(T == Value))
             return x; // copy => dup
@@ -144,7 +144,7 @@ struct Context
     /// D exceptions thrown by `fn` become JS exceptions (`JSException` keeps its error class;
     /// others become plain Errors). Do not let the delegate capture a `Context`/`Value`
     /// of this same context: that creates a reference cycle QuickJS cannot see (leak).
-    Value newFunction(scope const(char)[] name, int nargs, NativeFunction fn)
+    Value newFunction(scope const(char)[] name, int nargs, NativeFunction fn) @trusted
     {
         import core.memory : GC;
         auto h = new Holder(fn);
@@ -161,7 +161,7 @@ struct Context
     }
 
     /// Defines a global function.
-    void setGlobalFunction(scope const(char)[] name, int nargs, NativeFunction fn)
+    void setGlobalFunction(scope const(char)[] name, int nargs, NativeFunction fn) @safe
     {
         auto g = globalObject();
         g[name] = newFunction(name, nargs, fn);
@@ -170,7 +170,7 @@ struct Context
     // ---- exceptions ----
 
     /// Removes the pending JS exception from the context and returns it as a D exception.
-    JSException takeException() { return makeException(c); }
+    JSException takeException() @trusted { return makeException(c); }
 
     /// Takes ownership of `v`; throws if it is `JS_EXCEPTION`.
     package Value checked(JSValue v)

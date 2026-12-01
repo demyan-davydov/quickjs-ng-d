@@ -24,6 +24,8 @@ jobs:
           compiler: ${{ matrix.compiler }}
       - name: Unit tests (builds vendored QuickJS-NG, runs binding + high-level tests)
         run: dub test --compiler=ldc2
+      - name: Unit tests with -preview=dip1000 (scope checks in @safe code)
+        run: dub test --compiler=ldc2 --build=unittest-dip1000
       - name: Example
         working-directory: examples/hello
         run: dub run --compiler=ldc2

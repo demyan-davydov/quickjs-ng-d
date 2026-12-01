@@ -47,10 +47,10 @@ unittest // calling JS from D
 unittest // D functions called from JS, errors both ways
 {
     auto ctx = Runtime.create().createContext();
-    ctx.setGlobalFunction("add", 2, (Context c, Value self, Value[] a) => c.make(a[0].to!int + a[1].to!int));
+    ctx.setGlobalFunction("add", 2, (Context c, Value self, scope Value[] a) => c.make(a[0].to!int + a[1].to!int));
     assert(ctx.eval("add(40, 2)").to!int == 42);
 
-    ctx.setGlobalFunction("fail", 0, (Context c, Value self, Value[] a) {
+    ctx.setGlobalFunction("fail", 0, (Context c, Value self, scope Value[] a) {
         throw new JSException("nope", "TypeError");
         return Value.init;
     });
@@ -70,7 +70,7 @@ unittest // closures capturing D state
 {
     auto ctx = Runtime.create().createContext();
     int counter;
-    ctx.setGlobalFunction("tick", 0, (Context c, Value s, Value[] a) { return c.make(++counter); });
+    ctx.setGlobalFunction("tick", 0, (Context c, Value s, scope Value[] a) { return c.make(++counter); });
     ctx.eval("tick(); tick(); tick();");
     assert(counter == 3);
 }

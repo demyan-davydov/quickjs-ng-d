@@ -42,3 +42,10 @@ configuration "unittest" {
     sourcePaths "source" "tests"
     importPaths "source" "tests"
 }
+
+# `dub test --build=unittest-dip1000`: tests with scope checking enabled (CI). Build types are
+# taken from the root package only, so this never affects projects that depend on quickjs_ng.
+buildType "unittest-dip1000" {
+    buildOptions "unittests" "debugMode" "debugInfo"
+    dflags "-preview=dip1000"
+}

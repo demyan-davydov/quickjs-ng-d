@@ -12,10 +12,10 @@ class Point
 
 private JSClass!Point definePoint(Context ctx)
 {
-    return ctx.defineClass!Point("Point", (Context c, Value[] a) =>
+    return ctx.defineClass!Point("Point", (Context c, scope Value[] a) =>
             new Point(a.length > 0 ? a[0].to!double : 0, a.length > 1 ? a[1].to!double : 0))
-        .method("norm2", 0, (Context c, Point p, Value[] a) => c.make(p.norm2()))
-        .method("add", 1, (Context c, Point p, Value[] a) { p.x += a[0].to!double; return Value.init; })
+        .method("norm2", 0, (Context c, Point p, scope Value[] a) => c.make(p.norm2()))
+        .method("add", 1, (Context c, Point p, scope Value[] a) { p.x += a[0].to!double; return Value.init; })
         .property("x", (Context c, Point p) => c.make(p.x), (Context c, Point p, Value v) { p.x = v.to!double; })
         .property("y", (Context c, Point p) => c.make(p.y))   // read-only
         .build("Point");
@@ -63,8 +63,8 @@ unittest // exceptions thrown from D methods
 {
     auto ctx = Runtime.create().createContext();
     class Boom { }
-    ctx.defineClass!Boom("Boom", (Context c, Value[] a) => new Boom)
-        .method("go", 0, (Context c, Boom b, Value[] a) { throw new JSException("bad", "RangeError"); return Value.init; })
+    ctx.defineClass!Boom("Boom", (Context c, scope Value[] a) => new Boom)
+        .method("go", 0, (Context c, Boom b, scope Value[] a) { throw new JSException("bad", "RangeError"); return Value.init; })
         .build("Boom");
     assert(ctx.eval(`try { new Boom().go() } catch (e) { e.name + ":" + e.message }`).to!string == "RangeError:bad");
 }
@@ -105,7 +105,7 @@ unittest // native modules
         ++inits;
         ex.set("answer", 42);
         ex.set("greet", "привет");
-        ex.set("add", ex.context.newFunction("add", 2, (Context c, Value s, Value[] a) => c.make(a[0].to!int + a[1].to!int)));
+        ex.set("add", ex.context.newFunction("add", 2, (Context c, Value s, scope Value[] a) => c.make(a[0].to!int + a[1].to!int)));
     });
     assert(inits == 0); // lazy
     ctx.runModule(`import { answer, greet, add } from "native"; globalThis.out = greet + (answer + add(1, 2));`);

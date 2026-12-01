@@ -16,8 +16,9 @@ Consequences
 - JS exceptions become `JSException` (plain strings, no JS handles). Nothing unwinds through
   C frames: native callbacks convert every D `Exception` into a JS exception; a D `Error`
   (assert, range violation, ...) prints a message and aborts the process.
-- The `Value[] args` slice passed to native callbacks lives on the native stack and is valid
-  only during the call: keep copies of elements (`Value v = args[0];`), never the slice.
+- The `scope Value[] args` slice passed to native callbacks lives on the native stack and is
+  valid only during the call: keep copies of elements (`Value v = args[0];`) or `args.dup`,
+  never the slice. Write callbacks as `(Context c, Value self, scope Value[] a) => ...`.
 - Calls, `eval`, property access and native-callback arguments do not allocate GC memory
   (temporary C strings and >8 arguments use inline buffers or malloc). Remaining GC use:
   `JSException`, `to!string`, delegates/holders of native functions and D class instances.
@@ -28,6 +29,15 @@ Consequences
 - Do not store `Value`/`Context` in GC-managed class fields unless you destroy them explicitly:
   GC finalizer timing/thread is unspecified. Prefer stack/struct ownership or `destroy()`.
 - Leak check: `runtime.setDumpFlags(JS_DUMP_LEAKS)` makes `JS_FreeRuntime` report (and abort on) leaks; used in tests.
+
+## @safe and dip1000
+- The high-level API (`Runtime`, `Context`, `Value`, classes, modules) is callable from `@safe`
+  code. Raw-handle entry points stay `@system`: `Value.adopt`/`borrow` and the whole `c_api`.
+- Compile your project with `-preview=dip1000` and write callbacks `@safe` to have the compiler
+  reject keeping the `args` slice. The library does not set this flag for you (a sourceLibrary's
+  dflags would apply to your whole project). CI runs the tests in both modes.
+- Under dip1000 a callback typed `Value[] a` (without `scope`) no longer converts to
+  `NativeFunction`; add `scope`.
 
 ## Classes (`quickjs_ng.jsclass`)
 - `ctx.defineClass!T(name, ctor).method(...).property(...).build("Global")` registers a JS class
