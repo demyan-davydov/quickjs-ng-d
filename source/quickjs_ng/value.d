@@ -161,6 +161,56 @@ struct Value
 
     // ---- properties ----
 
+    /// Property by a pre-interned name (see `Atom`): no hashing per access.
+    /// An exception Value on failure (also for an empty Atom or one of another runtime).
+    Value tryGet()(auto ref const Atom name) nothrow @nogc @trusted
+    {
+        if (!usable)
+            return this;
+        if (!checkAtom(name))
+            return exceptionValue();
+        return Value.adopt(ctx, JS_GetProperty(ctx.handle, v, name.a));
+    }
+
+    /// Sets a property by a pre-interned name, without throwing; false on failure.
+    bool trySet(T)(auto ref const Atom name, auto ref T value) @trusted
+    {
+        if (!usable)
+            return false;
+        auto x = ctx.tryMake(value);
+        if (!x.usable)
+            return false;
+        if (!checkAtom(name))
+            return false;
+        return JS_SetProperty(ctx.handle, v, name.a, x.take()) >= 0;
+    }
+
+    Value opIndex()(auto ref const Atom name) @safe { return rethrown(tryGet(name)); }
+
+    void opIndexAssign(T)(auto ref T value, auto ref const Atom name) @trusted
+    {
+        if (!trySet(name, value))
+            failSet(value);
+    }
+
+    // An Atom is a number in ITS runtime's atom table: usable only with values of that runtime.
+    // Same context (the common case) is a pointer comparison.
+    private bool checkAtom(ref const Atom name) nothrow @nogc @trusted
+    {
+        if (name.a == 0)
+        {
+            ctx.throwError("operation with an empty Atom", "TypeError");
+            return false;
+        }
+        auto ac = (cast(Atom*) &name).ctx.handle;
+        if (ac != ctx.handle && JS_GetRuntime(ac) != JS_GetRuntime(ctx.handle))
+        {
+            ctx.throwError("the Atom belongs to another QuickJS runtime", "TypeError");
+            return false;
+        }
+        return true;
+    }
+
     /// Property by name, without throwing or allocating: an exception Value on failure.
     /// The name is passed with its length (atom), so no NUL-terminated copy.
     Value tryGet(scope const(char)[] name) nothrow @nogc @trusted
@@ -277,6 +327,21 @@ struct Value
     Value tryCall(Args...)(auto ref Args args) @trusted
     {
         return tryCallWithThis(JS_UNDEFINED, args);
+    }
+
+    /// Calls the method named by a pre-interned `name`, without throwing.
+    Value tryCallMethod(Args...)(auto ref const Atom name, auto ref Args args) @trusted
+    {
+        auto f = tryGet(name);
+        if (!f.usable)
+            return f;
+        return f.tryCallWithThis(v, args);
+    }
+
+    /// Calls the method named by a pre-interned `name`.
+    Value callMethod(Args...)(auto ref const Atom name, auto ref Args args) @trusted
+    {
+        return rethrown(tryCallMethod(name, args));
     }
 
     /// Calls the method `name` of this object, without throwing.
@@ -437,4 +502,72 @@ struct JSStringRef
 
     /// For `writeln` / `format`: writes the bytes without allocating.
     void toString(scope void delegate(scope const(char)[]) sink) const { sink(this[]); }
+}
+
+/// A property name interned once in its runtime's atom table (from `Context.atom`), for repeated
+/// property access without hashing the name every time: `auto x = ctx.atom("x"); v[x] = 1; v[x]`.
+/// QuickJS resolves names to atoms by full string comparison (hash collisions included), so two
+/// Atoms are equal exactly when their names are. Reference-counted (`JS_DupAtom`/`JS_FreeAtom`);
+/// keeps its context alive. Usable only with Values of the same runtime (else a TypeError).
+/// Numeric names such as "5" denote the same property as index 5.
+struct Atom
+{
+    private Context ctx;
+    private JSAtom a; // 0 (JS_ATOM_NULL): empty
+
+    package static Atom adopt(ref Context ctx, JSAtom a) nothrow @nogc @safe
+    {
+        Atom r;
+        if (a != 0)
+        {
+            r.ctx = ctx;
+            r.a = a;
+        }
+        return r;
+    }
+
+    this(ref return scope Atom rhs) nothrow @nogc @trusted
+    {
+        ctx = rhs.ctx;
+        a = rhs.a != 0 ? JS_DupAtom(rhs.ctx.handle, rhs.a) : 0;
+    }
+
+    /// ditto, from a const instance. The refcount it bumps lives in QuickJS, outside `rhs`.
+    this(ref return scope const Atom rhs) nothrow @nogc @trusted
+    {
+        this(*cast(Atom*) &rhs);
+    }
+
+    ~this() nothrow @nogc @trusted
+    {
+        if (a != 0)
+            JS_FreeAtom(ctx.handle, a);
+    }
+
+    /// False for a default-constructed Atom and for a failed `Context.tryAtom`.
+    @property bool isValid() const nothrow @nogc @safe { return a != 0; }
+
+    /// The raw atom (borrowed).
+    @property JSAtom raw() const nothrow @nogc @safe { return a; }
+
+    /// The name, borrowed from QuickJS (not `isValid` on failure or for an empty Atom).
+    JSStringRef name() const nothrow @nogc @trusted
+    {
+        JSStringRef r;
+        if (a == 0)
+            return r;
+        auto self = cast(Atom*) &this; // the context copy only bumps QuickJS-side refcounts
+        r.p = JS_AtomToCStringLen(self.ctx.handle, &r.len, a);
+        if (r.p !is null)
+            r.ctx = self.ctx;
+        return r;
+    }
+
+    bool opEquals()(auto ref const Atom rhs) const nothrow @nogc @trusted
+    {
+        if (a != rhs.a)
+            return false;
+        auto c1 = (cast(Atom*) &this).ctx.handle, c2 = (cast(Atom*) &rhs).ctx.handle;
+        return c1 is c2 || (c1 !is null && c2 !is null && JS_GetRuntime(c1) == JS_GetRuntime(c2));
+    }
 }

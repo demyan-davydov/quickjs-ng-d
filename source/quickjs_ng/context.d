@@ -270,6 +270,24 @@ struct Context
         return Value.adopt(this, JS_GetException(c));
     }
 
+    /// Interns `name` as an `Atom` for repeated property access, without throwing or allocating;
+    /// not `isValid` on failure (out of memory: exception pending) or on an empty Context.
+    Atom tryAtom(scope const(char)[] name) nothrow @nogc @trusted
+    {
+        if (c is null)
+            return Atom.init;
+        return Atom.adopt(this, JS_NewAtomLen(c, name.ptr, name.length));
+    }
+
+    /// Interns `name` as an `Atom` for repeated property access. Throws on failure.
+    Atom atom(scope const(char)[] name) @trusted
+    {
+        auto a = tryAtom(name);
+        if (!a.isValid)
+            throw takeException();
+        return a;
+    }
+
     /// Throws a JS error in this context without throwing in D and returns the exception Value:
     /// `return ctx.throwError("bad input", "TypeError");` from a native callback raises it in JS.
     /// `name`: "TypeError", "RangeError", "SyntaxError", "ReferenceError", otherwise a plain Error.

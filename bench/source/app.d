@@ -60,6 +60,13 @@ void main()
     report("v.tryGet(\"x\")", bestNs(() {
         foreach (i; 0 .. N) { auto r = obj.tryGet("x"); }
     }, N));
+    auto ax = ctx.atom("x");
+    report("v.tryGet(atom x)", bestNs(() {
+        foreach (i; 0 .. N) { auto r = obj.tryGet(ax); }
+    }, N));
+    report("v[atom x] (throwing API)", bestNs(() {
+        foreach (i; 0 .. N) { auto r = obj[ax]; }
+    }, N));
     report("v[\"x\"] (throwing API)", bestNs(() {
         foreach (i; 0 .. N) { auto r = obj["x"]; }
     }, N));

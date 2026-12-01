@@ -18,6 +18,7 @@ The engine's C sources are bundled and compiled on your machine; nothing is down
 | Compile-time function/class binding (`setGlobalFunction!fn`, `method!fn`, ...), no GC | done |
 | Strings without copying (`Value.toUTF8`, `JSStringRef`) | done |
 | `nothrow @nogc` core (`tryEval`, `tryGet`, `tryCall`, ...); throwing API on top | done |
+| Pre-interned property names (`ctx.atom`, `v[atom]`) | done |
 | Struct classes in QuickJS memory (memory limit, deterministic destructors) | done |
 | Static linking (`static` configuration, default) | done |
 | `dynamic`, `system` configurations | not implemented |

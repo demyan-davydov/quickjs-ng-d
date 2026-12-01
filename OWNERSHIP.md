@@ -83,6 +83,15 @@ Consequences
 - An exception Value is a one-shot signal: once its exception was taken, throwing from it reports
   "no pending JS exception" (or the newer pending one, if another operation failed since).
 
+## Pre-interned property names (`Atom`)
+- Property access by a string name interns it into an atom on every call (hashing; about half the
+  cost of a property read). For hot paths intern once: `auto x = ctx.atom("x");` then `v[x]`,
+  `v[x] = 1`, `v.tryGet(x)`, `v.trySet(x, 1)`, `v.callMethod(x, ...)`.
+- QuickJS resolves names by full string comparison, so equal Atoms mean equal names (hash
+  collisions are handled inside QuickJS). Numeric names ("5") denote the same property as index 5.
+- An Atom is reference-counted, keeps its context alive and is valid only in its runtime: using it
+  with a Value of another runtime (or using an empty Atom) is a TypeError.
+
 ## Strings without copying (`JSStringRef`)
 - `auto s = value.toUTF8();` converts like JS `String(value)` and borrows QuickJS' UTF-8 bytes:
   `s[]` is a `const(char)[]`, `s.ptr` is NUL-terminated, `s.idup` makes a GC copy.
@@ -119,5 +128,7 @@ Consequences
   QuickJS caches modules per context, so the loader runs once per module name.
 - `ctx.defineNativeModule(name, exports, init)` registers a module implemented in D; `init` runs lazily
   on first import. Its delegate lives in a closure stored as the module's private value (freed with the module).
+- `settle` / `runModule` / `importModule` (and their `try*` forms) run ALL pending jobs of the runtime,
+  not only those of the module (QuickJS has one job queue per runtime).
 - `ctx.runModule(code)` / `ctx.importModule(name)` run pending jobs and unwrap the completion promise:
   a rejection becomes a `JSException`; a still-pending promise (unresolved top-level await) is an error.
