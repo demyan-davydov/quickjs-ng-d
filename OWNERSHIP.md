@@ -21,7 +21,7 @@ Consequences
   never the slice. Write callbacks as `(Context c, Value self, scope Value[] a) => ...`.
 - Calls, `eval`, property access and native-callback arguments do not allocate GC memory
   (temporary C strings and >8 arguments use inline buffers or malloc). Remaining GC use:
-  `JSException`, `to!string` (use `toUTF8` instead, below), delegate-based native functions (one holder per registration;
+  `JSException` (use the `try*` API instead, below), `to!string` (use `toUTF8`), delegate-based native functions (one holder per registration;
   compile-time bound ones have none, see below) and D class instances.
 - Cycles QuickJS cannot see leak: do not capture a `Context`/`Value` of context X in a delegate
   registered as a function in X. Use the `Context` argument passed to the delegate instead.
@@ -54,6 +54,22 @@ Consequences
   the result with `Context.make` (`void` => `undefined`). The JS `length` defaults to the typed arity.
 - For classes the class id travels in the C function's `magic`; calling a `build!ctor` constructor
   without `new` is rejected by QuickJS with a `TypeError`.
+
+## Errors without exceptions (`try*` API)
+- Every operation has a `nothrow @nogc` form: `Runtime.tryCreate`, `rt.tryCreateContext`,
+  `ctx.tryEval` / `tryEvalModule` / `tryParseJSON` / `tryNewObject` / `tryNewArray` / `tryMake` /
+  `tryNewFunction!fn`, `v.tryGet` / `trySet` / `tryCall` / `tryCallMethod` / `tryTo` / `tryToUTF8` /
+  `tryLength`, `rt.tryExecutePendingJobs`, `ctx.tryRunModule` / `tryImportModule` / `trySettle`.
+- A failure is a `Value` with `isException` set; the JS exception stays pending in its context
+  (as in QuickJS itself). `try*` calls on such a Value do nothing and return it, so a chain
+  `ctx.tryEval(...).tryGet("x").tryCall(1)` needs one check at the end. Boolean forms
+  (`trySet`, `tryTo`, `tryLength`) return false; `tryToUTF8` returns a non-`isValid` JSStringRef.
+- Inspect / clear it with `ctx.hasException`, `ctx.takeExceptionValue()` (the thrown JS value,
+  no GC) or `ctx.takeException()` (a `JSException`).
+- From a native callback, `return ctx.throwError("msg", "TypeError");` raises a JS error without a
+  D exception, and returning an exception Value (e.g. a failed `tryEval`) propagates it.
+- The throwing API is the same operations followed by `throw ctx.takeException()` on failure.
+  Using an empty `Value` there throws a `JSException` (it used to be a null dereference).
 
 ## Strings without copying (`JSStringRef`)
 - `auto s = value.toUTF8();` converts like JS `String(value)` and borrows QuickJS' UTF-8 bytes:

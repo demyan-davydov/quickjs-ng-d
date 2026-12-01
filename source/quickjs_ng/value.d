@@ -70,6 +70,12 @@ struct Value
     @property Context context() nothrow @nogc @safe { return ctx; }
 
     // ---- type predicates ----
+
+    /// True for the result of a failed `try*` operation: the JS exception is pending in `context`.
+    /// Take it with `context.takeException()` / `takeExceptionValue()`, or return this Value from a
+    /// native callback to propagate it to JS. `try*` operations on it do nothing and return it.
+    @property bool isException() nothrow @nogc @trusted { return isValid && JS_IsException(v); }
+
     @property bool isUndefined() nothrow @nogc @trusted { return JS_IsUndefined(v); }
     @property bool isNull() nothrow @nogc @trusted { return JS_IsNull(v); }
     @property bool isBool() nothrow @nogc @trusted { return JS_IsBool(v); }
@@ -80,37 +86,68 @@ struct Value
     @property bool isObject() nothrow @nogc @trusted { return JS_IsObject(v); }
     @property bool isArray() nothrow @nogc @trusted { return JS_IsArray(v); }
     @property bool isError() nothrow @nogc @trusted { return JS_IsError(v); }
-    @property bool isFunction() nothrow @nogc @trusted { return JS_IsFunction(ctx.handle, v); }
+    @property bool isFunction() nothrow @nogc @trusted { return isValid && JS_IsFunction(ctx.handle, v); }
     @property bool isPromise() nothrow @nogc @trusted { return JS_IsPromise(v); }
+
+    /// False for an empty Value and for an exception (nothing to operate on).
+    private @property bool usable() nothrow @nogc @trusted { return isValid && !JS_IsException(v); }
+
+    private Value exceptionValue() nothrow @nogc @trusted { return Value.adopt(ctx, JS_EXCEPTION); }
+
+    /// After a failed `try*`: throws the pending exception as a `JSException`.
+    private noreturn fail() @trusted
+    {
+        if (!isValid)
+            throw new JSException("operation on an empty quickjs_ng.Value");
+        throw ctx.takeException();
+    }
 
     // ---- conversions ----
 
-    /// Converts to a D type using JS semantics. Throws `JSException` if the JS conversion throws.
-    T to(T)() @trusted
+    /// Converts to bool / an integral / a floating point type using JS semantics, without throwing
+    /// or allocating. Returns false if the JS conversion threw (the exception is then pending in
+    /// `context`) or if this Value is empty or an exception.
+    bool tryTo(T)(out T result) nothrow @nogc @trusted
+        if (is(T == bool) || isIntegral!T || isFloatingPoint!T)
     {
+        if (!usable)
+            return false;
         static if (is(T == bool))
         {
             const r = JS_ToBool(ctx.handle, v);
-            if (r < 0) throw ctx.takeException();
-            return r != 0;
+            if (r < 0) return false;
+            result = r != 0;
         }
         else static if (isIntegral!T)
         {
             long x;
-            if (JS_ToInt64Ext(ctx.handle, &x, v) < 0) throw ctx.takeException();
-            return cast(T) x;
+            if (JS_ToInt64Ext(ctx.handle, &x, v) < 0) return false;
+            result = cast(T) x;
         }
-        else static if (isFloatingPoint!T)
+        else
         {
             double d;
-            if (JS_ToFloat64(ctx.handle, &d, v) < 0) throw ctx.takeException();
-            return cast(T) d;
+            if (JS_ToFloat64(ctx.handle, &d, v) < 0) return false;
+            result = cast(T) d;
         }
-        else static if (isSomeString!T)
+        return true;
+    }
+
+    /// Converts to a D type using JS semantics. Throws `JSException` if the JS conversion throws.
+    T to(T)() @trusted
+    {
+        static if (isSomeString!T)
         {
             import std.conv : to;
             auto s = toUTF8();
             return s[].idup.to!T;
+        }
+        else static if (is(T == bool) || isIntegral!T || isFloatingPoint!T)
+        {
+            T r;
+            if (!tryTo(r))
+                fail();
+            return r;
         }
         else
             static assert(false, "quickjs: cannot convert JS value to " ~ T.stringof);
@@ -118,92 +155,181 @@ struct Value
 
     string toString() @safe { return to!string; }
 
+    /// `toUTF8` without throwing: on failure the result is not `isValid` and the exception is
+    /// pending in `context` (unless this Value is empty).
+    JSStringRef tryToUTF8() nothrow @nogc @trusted
+    {
+        if (!usable)
+            return JSStringRef.init;
+        return JSStringRef.tryConvert(ctx, v);
+    }
+
     /// Converts to a string (JS `String(v)` semantics) WITHOUT copying it into D memory:
     /// the returned `JSStringRef` borrows QuickJS' UTF-8 bytes and releases them when destroyed.
     /// Throws `JSException` if the conversion throws (e.g. a Symbol).
     JSStringRef toUTF8() @trusted
     {
-        return JSStringRef.convert(ctx, v);
+        auto s = tryToUTF8();
+        if (!s.isValid)
+            fail();
+        return s;
     }
 
     // ---- properties ----
 
-    /// Property by name. The name is passed with its length (atom), so no NUL-terminated copy.
-    Value opIndex(scope const(char)[] name) @trusted
+    /// Property by name, without throwing or allocating: an exception Value on failure.
+    /// The name is passed with its length (atom), so no NUL-terminated copy.
+    Value tryGet(scope const(char)[] name) nothrow @nogc @trusted
     {
-        const atom = newAtom(name);
+        if (!usable)
+            return this;
+        const atom = JS_NewAtomLen(ctx.handle, name.ptr, name.length);
+        if (atom == 0) // JS_ATOM_NULL: out of memory, exception pending
+            return exceptionValue();
         scope (exit) JS_FreeAtom(ctx.handle, atom);
-        return ctx.checked(JS_GetProperty(ctx.handle, v, atom));
+        return Value.adopt(ctx, JS_GetProperty(ctx.handle, v, atom));
     }
 
-    Value opIndex(size_t i) @trusted
+    /// Element by index, without throwing or allocating: an exception Value on failure.
+    Value tryGet(size_t i) nothrow @nogc @trusted
     {
-        return ctx.checked(JS_GetPropertyUint32(ctx.handle, v, cast(uint) i));
+        if (!usable)
+            return this;
+        return Value.adopt(ctx, JS_GetPropertyUint32(ctx.handle, v, cast(uint) i));
     }
+
+    /// Sets a property without throwing; false on failure (exception pending in `context`).
+    /// `value` is converted with `Context.tryMake` (an exception Value argument fails the set).
+    bool trySet(T)(scope const(char)[] name, auto ref T value) @trusted
+    {
+        if (!usable)
+            return false;
+        auto x = ctx.tryMake(value);
+        if (!x.usable)
+            return false;
+        const atom = JS_NewAtomLen(ctx.handle, name.ptr, name.length);
+        if (atom == 0)
+            return false;
+        scope (exit) JS_FreeAtom(ctx.handle, atom);
+        return JS_SetProperty(ctx.handle, v, atom, x.take()) >= 0;
+    }
+
+    /// ditto, by index
+    bool trySet(T)(size_t i, auto ref T value) @trusted
+    {
+        if (!usable)
+            return false;
+        auto x = ctx.tryMake(value);
+        if (!x.usable)
+            return false;
+        return JS_SetPropertyUint32(ctx.handle, v, cast(uint) i, x.take()) >= 0;
+    }
+
+    Value opIndex(scope const(char)[] name) @safe { return rethrown(tryGet(name)); }
+    Value opIndex(size_t i) @safe { return rethrown(tryGet(i)); }
 
     void opIndexAssign(T)(auto ref T value, scope const(char)[] name) @trusted
     {
-        auto x = ctx.make(value);
-        const atom = newAtom(name);
-        scope (exit) JS_FreeAtom(ctx.handle, atom);
-        if (JS_SetProperty(ctx.handle, v, atom, x.take()) < 0)
-            throw ctx.takeException();
-    }
-
-    private JSAtom newAtom(scope const(char)[] name) @trusted
-    {
-        const atom = JS_NewAtomLen(ctx.handle, name.ptr, name.length);
-        if (atom == 0) // JS_ATOM_NULL: out of memory
-            throw ctx.takeException();
-        return atom;
+        if (!trySet(name, value))
+            failSet(value);
     }
 
     void opIndexAssign(T)(auto ref T value, size_t i) @trusted
     {
-        auto x = ctx.make(value);
-        if (JS_SetPropertyUint32(ctx.handle, v, cast(uint) i, x.take()) < 0)
-            throw ctx.takeException();
+        if (!trySet(i, value))
+            failSet(value);
+    }
+
+    // A failed set: the pending exception lives in this Value's context, or the argument was an
+    // empty/exception Value (report that one).
+    private noreturn failSet(T)(ref T value) @trusted
+    {
+        static if (is(T == Value))
+            if (usable && !value.usable)
+                value.fail();
+        fail();
+    }
+
+    /// `length` of an array-like object, without throwing; false on failure.
+    bool tryLength(out long n) nothrow @nogc @trusted
+    {
+        return usable && JS_GetLength(ctx.handle, v, &n) >= 0;
     }
 
     /// `length` of an array-like object.
     long length() @trusted
     {
         long n;
-        if (JS_GetLength(ctx.handle, v, &n) < 0) throw ctx.takeException();
+        if (!tryLength(n))
+            fail();
         return n;
     }
 
     // ---- promises ----
-    JSPromiseStateEnum promiseState() nothrow @nogc @trusted { return JS_PromiseState(ctx.handle, v); }
-    Value promiseResult() nothrow @nogc @trusted { return Value.adopt(ctx, JS_PromiseResult(ctx.handle, v)); }
+    JSPromiseStateEnum promiseState() nothrow @nogc @trusted
+    {
+        return usable ? JS_PromiseState(ctx.handle, v) : JSPromiseStateEnum.JS_PROMISE_NOT_A_PROMISE;
+    }
+
+    Value promiseResult() nothrow @nogc @trusted
+    {
+        return usable ? Value.adopt(ctx, JS_PromiseResult(ctx.handle, v)) : this;
+    }
 
     // ---- calls ----
 
-    /// Calls this function with `this = undefined`.
-    Value call(Args...)(auto ref Args args) @trusted
+    /// Calls this function with `this = undefined`, without throwing: an exception Value on
+    /// failure. Arguments go through `Context.tryMake` (no GC for scalars, UTF-8 strings, Values).
+    Value tryCall(Args...)(auto ref Args args) @trusted
     {
-        return callWithThis(JS_UNDEFINED, args);
+        return tryCallWithThis(JS_UNDEFINED, args);
     }
+
+    /// Calls the method `name` of this object, without throwing.
+    Value tryCallMethod(Args...)(scope const(char)[] name, auto ref Args args) @trusted
+    {
+        auto f = tryGet(name);
+        if (!f.usable)
+            return f;
+        return f.tryCallWithThis(v, args);
+    }
+
+    /// Calls this function with `this = undefined`.
+    Value call(Args...)(auto ref Args args) @trusted { return rethrown(tryCall(args)); }
 
     /// Calls the method `name` of this object.
     Value callMethod(Args...)(scope const(char)[] name, auto ref Args args) @trusted
     {
-        auto f = this[name];
-        return f.callWithThis(v, args);
+        return rethrown(tryCallMethod(name, args));
     }
 
-    private Value callWithThis(Args...)(JSValue thisRaw, auto ref Args args) @trusted
+    private Value tryCallWithThis(Args...)(JSValue thisRaw, auto ref Args args) @trusted
     {
+        if (!usable)
+            return this;
         Value[Args.length] conv;
         JSValue[Args.length] rawArgs;
         static foreach (i, A; Args)
         {
-            conv[i] = ctx.make(args[i]);
+            conv[i] = ctx.tryMake(args[i]);
+            if (!conv[i].usable)
+                return conv[i]; // exception (pending) or an empty argument
             rawArgs[i] = conv[i].raw;
         }
-        return ctx.checked(JS_Call(ctx.handle, v, thisRaw, cast(int) Args.length,
+        return Value.adopt(ctx, JS_Call(ctx.handle, v, thisRaw, cast(int) Args.length,
             Args.length ? rawArgs.ptr : null));
     }
+}
+
+/// Throwing side of the API: returns `r`, or throws its pending exception (or reports an empty
+/// Value). Every throwing operation is `rethrown(tryOperation(...))`.
+package Value rethrown(Value r) @trusted
+{
+    if (!r.isValid)
+        throw new JSException("operation on an empty quickjs_ng.Value");
+    if (JS_IsException(r.v))
+        throw r.ctx.takeException();
+    return r;
 }
 
 /// UTF-8 contents of a JS value converted to a string, owned by QuickJS (see `Value.toUTF8`).
@@ -220,16 +346,27 @@ struct JSStringRef
 
     @disable this(this);
 
-    /// Converts a borrowed raw value. Throws `JSException` on failure.
-    package static JSStringRef convert(ref Context ctx, JSValue raw) @trusted
+    /// Converts a borrowed raw value; not `isValid` on failure (exception pending in `ctx`).
+    package static JSStringRef tryConvert(ref Context ctx, JSValue raw) nothrow @nogc @trusted
     {
         JSStringRef r;
         r.p = JS_ToCStringLen(ctx.handle, &r.len, raw);
-        if (r.p is null)
-            throw ctx.takeException();
-        r.ctx = ctx;
+        if (r.p !is null)
+            r.ctx = ctx;
         return r;
     }
+
+    /// Converts a borrowed raw value. Throws `JSException` on failure.
+    package static JSStringRef convert(ref Context ctx, JSValue raw) @trusted
+    {
+        auto r = tryConvert(ctx, raw);
+        if (r.p is null)
+            throw ctx.takeException();
+        return r;
+    }
+
+    /// False for a default-constructed JSStringRef and for a failed `tryToUTF8`.
+    @property bool isValid() const nothrow @nogc @safe { return p !is null; }
 
     ~this() nothrow @nogc @trusted
     {

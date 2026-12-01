@@ -25,12 +25,14 @@ struct Context
     private JSContext* c;
     private Runtime rt;
 
-    package this(ref Runtime runtime) @trusted
+    /// Creates a context in `runtime`; empty (`!ctx`) if QuickJS fails (out of memory).
+    package static Context tryCreate(ref Runtime runtime) nothrow @nogc @trusted
     {
-        c = JS_NewContext(runtime.handle);
-        if (c is null)
-            throw new JSException("JS_NewContext failed");
-        rt = runtime;
+        Context x;
+        x.c = JS_NewContext(runtime.handle);
+        if (x.c !is null)
+            x.rt = runtime;
+        return x;
     }
 
     /// Wraps a raw context (counted: dups it). For native callbacks.
@@ -62,15 +64,32 @@ struct Context
     @property Runtime runtime() nothrow @nogc @safe { return rt; }
 
     // ---- evaluation ----
+    //
+    // Every operation has a `try*` form that neither throws nor allocates GC memory: on failure
+    // it returns a Value with `isException` set and the JS exception pending in this context.
+    // The plain forms are `rethrown(try*(...))`: they throw that exception as a `JSException`.
 
-    /// Evaluates a script. Throws `JSException` on a JS exception.
-    Value eval(scope const(char)[] code, scope const(char)[] filename = "<eval>",
-        int flags = JS_EVAL_TYPE_GLOBAL) @trusted
+    /// Evaluates a script without throwing: an exception Value on failure.
+    Value tryEval(scope const(char)[] code, scope const(char)[] filename = "<eval>",
+        int flags = JS_EVAL_TYPE_GLOBAL) nothrow @nogc @trusted
     {
         // JS_Eval needs a NUL-terminated buffer: inline for short code, malloc otherwise.
         auto buf = CStr!1024(code);
         auto fn = CStr!256(filename);
-        return checked(JS_Eval(c, buf.ptr, code.length, fn.ptr, flags));
+        return Value.adopt(this, JS_Eval(c, buf.ptr, code.length, fn.ptr, flags));
+    }
+
+    /// Evaluates a script. Throws `JSException` on a JS exception.
+    Value eval(scope const(char)[] code, scope const(char)[] filename = "<eval>",
+        int flags = JS_EVAL_TYPE_GLOBAL) @safe
+    {
+        return rethrown(tryEval(code, filename, flags));
+    }
+
+    /// Evaluates ES module code without throwing (returns the completion promise/value).
+    Value tryEvalModule(scope const(char)[] code, scope const(char)[] filename = "<module>") nothrow @nogc @safe
+    {
+        return tryEval(code, filename, JS_EVAL_TYPE_MODULE);
     }
 
     /// Evaluates ES module code (returns the module's completion promise/value).
@@ -79,24 +98,32 @@ struct Context
         return eval(code, filename, JS_EVAL_TYPE_MODULE);
     }
 
-    Value parseJSON(scope const(char)[] json, scope const(char)[] filename = "<json>") @trusted
+    Value tryParseJSON(scope const(char)[] json, scope const(char)[] filename = "<json>") nothrow @nogc @trusted
     {
         auto buf = CStr!1024(json);
         auto fn = CStr!256(filename);
-        return checked(JS_ParseJSON(c, buf.ptr, json.length, fn.ptr));
+        return Value.adopt(this, JS_ParseJSON(c, buf.ptr, json.length, fn.ptr));
+    }
+
+    Value parseJSON(scope const(char)[] json, scope const(char)[] filename = "<json>") @safe
+    {
+        return rethrown(tryParseJSON(json, filename));
     }
 
     // ---- value construction ----
 
     Value globalObject() nothrow @nogc @trusted { return Value.adopt(this, JS_GetGlobalObject(c)); }
-    Value newObject() @trusted { return checked(JS_NewObject(c)); }
-    Value newArray() @trusted { return checked(JS_NewArray(c)); }
+    Value tryNewObject() nothrow @nogc @trusted { return Value.adopt(this, JS_NewObject(c)); }
+    Value tryNewArray() nothrow @nogc @trusted { return Value.adopt(this, JS_NewArray(c)); }
+    Value newObject() @safe { return rethrown(tryNewObject()); }
+    Value newArray() @safe { return rethrown(tryNewArray()); }
     Value undefined() nothrow @nogc @trusted { return Value.adopt(this, JS_UNDEFINED); }
     Value null_() nothrow @nogc @trusted { return Value.adopt(this, JS_NULL); }
 
-    /// Converts a D value: bool, integers, floating point, strings, `Value`, arrays of those,
-    /// `typeof(null)`. Throws `JSException` on failure.
-    Value make(T)(auto ref T x) @trusted
+    /// `make` without throwing: an exception Value on failure (a `Value` argument is returned
+    /// as is, so an exception/empty Value passes through). `nothrow @nogc` for scalars, UTF-8
+    /// strings, Values and arrays of those.
+    Value tryMake(T)(auto ref T x) @trusted
     {
         static if (is(T == Value))
             return x; // copy => dup
@@ -118,27 +145,38 @@ struct Context
         else static if (isSomeString!T)
         {
             static if (is(immutable typeof(x[0]) == immutable char))
-                return checked(JS_NewStringLen(c, x.ptr, x.length)); // UTF-8: no copy
+                return Value.adopt(this, JS_NewStringLen(c, x.ptr, x.length)); // UTF-8: no copy
             else
             {
                 import std.conv : to;
                 string s = x.to!string;
-                return checked(JS_NewStringLen(c, s.ptr, s.length));
+                return Value.adopt(this, JS_NewStringLen(c, s.ptr, s.length));
             }
         }
         else static if (isArray!T)
         {
-            auto arr = newArray();
+            auto arr = tryNewArray();
+            if (arr.isException)
+                return arr;
             foreach (i, ref e; x)
             {
-                auto v = make(e);
+                auto v = tryMake(e);
+                if (!v.isValid || v.isException)
+                    return v;
                 if (JS_SetPropertyUint32(c, arr.raw, cast(uint) i, v.take()) < 0)
-                    throw takeException();
+                    return Value.adopt(this, JS_EXCEPTION);
             }
             return arr;
         }
         else
             static assert(false, "quickjs: cannot convert " ~ T.stringof ~ " to a JS value");
+    }
+
+    /// Converts a D value: bool, integers, floating point, strings, `Value`, arrays of those,
+    /// `typeof(null)`. Throws `JSException` on failure (and for an empty or exception Value).
+    Value make(T)(auto ref T x) @safe
+    {
+        return rethrown(tryMake(x));
     }
 
     /// Creates a JS function backed by a D delegate.
@@ -166,10 +204,17 @@ struct Context
     /// `quickjs_ng.native`: raw `Value fn(Context, Value thisVal, scope Value[] args)` or typed,
     /// e.g. `int add(int a, int b)`. `nargs` (the JS `length`) defaults to the typed arity.
     Value newFunction(alias fn)(scope const(char)[] name,
-        int nargs = defaultArity!(fn, 0, isRawFunction!fn)) @trusted
+        int nargs = defaultArity!(fn, 0, isRawFunction!fn)) @safe
+    {
+        return rethrown(tryNewFunction!fn(name, nargs));
+    }
+
+    /// `newFunction!fn` without throwing or allocating: an exception Value on failure.
+    Value tryNewFunction(alias fn)(scope const(char)[] name,
+        int nargs = defaultArity!(fn, 0, isRawFunction!fn)) nothrow @nogc @trusted
     {
         auto zname = CStr!128(name);
-        return checked(JS_NewCFunction2(c, &fnTramp!fn, zname.ptr, nargs,
+        return Value.adopt(this, JS_NewCFunction2(c, &fnTramp!fn, zname.ptr, nargs,
             JSCFunctionEnum.JS_CFUNC_generic, 0));
     }
 
@@ -193,12 +238,30 @@ struct Context
     /// Removes the pending JS exception from the context and returns it as a D exception.
     JSException takeException() @trusted { return makeException(c); }
 
-    /// Takes ownership of `v`; throws if it is `JS_EXCEPTION`.
-    package Value checked(JSValue v)
+    /// Whether a JS exception is pending (e.g. after a failed `try*` operation).
+    bool hasException() nothrow @nogc @trusted { return c !is null && JS_HasException(c); }
+
+    /// Removes the pending JS exception and returns the thrown JS value (empty if none).
+    /// The nothrow/@nogc counterpart of `takeException`.
+    Value takeExceptionValue() nothrow @nogc @trusted
     {
-        if (JS_IsException(v))
-            throw takeException();
-        return Value.adopt(this, v);
+        if (!hasException())
+            return Value.init;
+        return Value.adopt(this, JS_GetException(c));
+    }
+
+    /// Throws a JS error in this context without throwing in D and returns the exception Value:
+    /// `return ctx.throwError("bad input", "TypeError");` from a native callback raises it in JS.
+    /// `name`: "TypeError", "RangeError", "SyntaxError", "ReferenceError", otherwise a plain Error.
+    Value throwError(scope const(char)[] message, scope const(char)[] name = "Error") nothrow @nogc @trusted
+    {
+        return Value.adopt(this, throwJS(c, name, message));
+    }
+
+    /// Takes ownership of `v`; throws if it is `JS_EXCEPTION`.
+    package Value checked(JSValue v) @trusted
+    {
+        return rethrown(Value.adopt(this, v));
     }
 }
 

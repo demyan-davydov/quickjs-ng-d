@@ -25,19 +25,28 @@ struct Runtime
     /// Creates a new runtime. Throws on out-of-memory.
     static Runtime create() @trusted
     {
+        auto r = tryCreate();
+        if (!r)
+            throw new JSException("JS_NewRuntime failed (out of memory)");
+        return r;
+    }
+
+    /// Creates a new runtime without throwing; empty (`!rt`) on out-of-memory.
+    static Runtime tryCreate() nothrow @nogc @trusted
+    {
+        Runtime r;
         auto rt = JS_NewRuntime();
         if (rt is null)
-            throw new JSException("JS_NewRuntime failed");
+            return r;
         auto pl = cast(Payload*) malloc(Payload.sizeof);
         if (pl is null)
         {
             JS_FreeRuntime(rt);
-            throw new JSException("out of memory");
+            return r;
         }
         pl.rt = rt;
         pl.refs = 1;
         JS_SetRuntimeOpaque(rt, pl); // lets native callbacks recover a Runtime handle
-        Runtime r;
         r.p = pl;
         return r;
     }
@@ -72,7 +81,17 @@ struct Runtime
     /// Raw handle (borrowed; valid while any copy of this Runtime lives).
     @property JSRuntime* handle() nothrow @nogc @trusted { return p ? p.rt : null; }
 
-    Context createContext() @safe { return Context(this); }
+    /// Creates a context. Throws `JSException` if QuickJS fails (out of memory).
+    Context createContext() @trusted
+    {
+        auto ctx = Context.tryCreate(this);
+        if (!ctx)
+            throw new JSException("JS_NewContext failed");
+        return ctx;
+    }
+
+    /// Creates a context without throwing; empty (`!ctx`) on failure.
+    Context tryCreateContext() nothrow @nogc @safe { return Context.tryCreate(this); }
 
     void setMemoryLimit(size_t bytes) nothrow @nogc @trusted { JS_SetMemoryLimit(handle, bytes); }
     void setMaxStackSize(size_t bytes) nothrow @nogc @trusted { JS_SetMaxStackSize(handle, bytes); }
@@ -83,9 +102,9 @@ struct Runtime
 
     bool isJobPending() nothrow @nogc @trusted { return JS_IsJobPending(handle); }
 
-    /// Runs all pending promise jobs. Returns the number executed;
-    /// throws `JSException` if a job threw.
-    int executePendingJobs() @trusted
+    /// Runs all pending promise jobs without throwing. Returns the number executed, or -1 if a
+    /// job threw: the exception is then pending in `failed` (the job's context).
+    int tryExecutePendingJobs(out Context failed) nothrow @nogc @trusted
     {
         int n;
         for (;;)
@@ -95,8 +114,22 @@ struct Runtime
             if (r == 0)
                 return n;
             if (r < 0)
-                throw makeException(c);
+            {
+                failed = Context.fromRaw(c);
+                return -1;
+            }
             ++n;
         }
+    }
+
+    /// Runs all pending promise jobs. Returns the number executed;
+    /// throws `JSException` if a job threw.
+    int executePendingJobs() @trusted
+    {
+        Context failed;
+        const n = tryExecutePendingJobs(failed);
+        if (n < 0)
+            throw failed.takeException();
+        return n;
     }
 }

@@ -132,14 +132,16 @@ void defineNativeModule(Context ctx, scope const(char)[] name, scope const(char[
     JS_SetModulePrivateValue(ctx.handle, m, f.take());
 }
 
-/// Runs pending jobs and unwraps a promise: returns its value or throws `JSException`
-/// if it was rejected. Non-promises are returned unchanged.
-Value settle(Context ctx, Value p) @trusted
+/// Runs pending jobs and unwraps a promise without throwing: returns its value, or an
+/// exception Value if a job threw, the promise was rejected (the rejection reason becomes the
+/// pending exception) or it is still pending. Non-promises are returned unchanged.
+Value trySettle(Context ctx, Value p) nothrow @nogc @trusted
 {
-    auto rt = ctx.runtime;
-    rt.executePendingJobs();
-    if (!p.isPromise)
+    if (!p.isValid || p.isException)
         return p;
+    Context failed;
+    if (ctx.runtime.tryExecutePendingJobs(failed) < 0)
+        return Value.adopt(failed, JS_EXCEPTION);
     final switch (p.promiseState)
     {
         case JSPromiseStateEnum.JS_PROMISE_FULFILLED:
@@ -147,24 +149,43 @@ Value settle(Context ctx, Value p) @trusted
         case JSPromiseStateEnum.JS_PROMISE_REJECTED:
             auto r = p.promiseResult;
             JS_PromiseMarkAsHandled(ctx.handle, p.raw);
-            throw exceptionFromValue(ctx.handle, r.raw);
+            JS_Throw(ctx.handle, r.take()); // the reason becomes the pending exception
+            return Value.adopt(ctx, JS_EXCEPTION);
         case JSPromiseStateEnum.JS_PROMISE_PENDING:
-            throw new JSException("promise is still pending (unresolved top-level await?)");
+            return ctx.throwError("promise is still pending (unresolved top-level await?)");
         case JSPromiseStateEnum.JS_PROMISE_NOT_A_PROMISE:
             return p;
     }
 }
 
+/// Runs pending jobs and unwraps a promise: returns its value or throws `JSException`
+/// if it was rejected. Non-promises are returned unchanged.
+Value settle(Context ctx, Value p) @safe
+{
+    return rethrown(trySettle(ctx, p));
+}
+
+/// Evaluates module source and waits for its completion, without throwing.
+Value tryRunModule(Context ctx, scope const(char)[] code, scope const(char)[] name = "<module>") nothrow @nogc @safe
+{
+    return trySettle(ctx, ctx.tryEvalModule(code, name));
+}
+
 /// Evaluates module source and waits for its completion; throws if it failed.
 Value runModule(Context ctx, scope const(char)[] code, scope const(char)[] name = "<module>") @safe
 {
-    return settle(ctx, ctx.evalModule(code, name));
+    return rethrown(tryRunModule(ctx, code, name));
+}
+
+/// Imports module `name` without throwing; returns its namespace object or an exception Value.
+Value tryImportModule(Context ctx, scope const(char)[] name) nothrow @nogc @trusted
+{
+    auto zname = CStr!256(name);
+    return trySettle(ctx, Value.adopt(ctx, JS_LoadModule(ctx.handle, "", zname.ptr, JS_UNDEFINED)));
 }
 
 /// Imports module `name` (via the loader or a native module) and returns its namespace object.
-Value importModule(Context ctx, scope const(char)[] name) @trusted
+Value importModule(Context ctx, scope const(char)[] name) @safe
 {
-    auto zname = CStr!256(name);
-    auto p = ctx.checked(JS_LoadModule(ctx.handle, "", zname.ptr, JS_UNDEFINED));
-    return settle(ctx, p);
+    return rethrown(tryImportModule(ctx, name));
 }
