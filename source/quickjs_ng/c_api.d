@@ -408,6 +408,11 @@ void JS_SetHostPromiseRejectionTracker(JSRuntime* rt, JSHostPromiseRejectionTrac
 
 // ---- runtime hooks ----
 void JS_SetInterruptHandler(JSRuntime* rt, JSInterruptHandler cb, void* opaque);
+/// quickjs_ng extension (ext/quickjs_ext.c, not in upstream QuickJS-NG): makes the next interrupt
+/// check of `ctx` call the handler. Called by a handler that returns true, it keeps the interrupt:
+/// where a builtin turns it into a value (a Promise executor or an async function rejects), the
+/// code after it is interrupted again.
+void JS_RequestInterruptPoll(JSContext* ctx);
 void JS_SetCanBlock(JSRuntime* rt, bool can_block);
 void JS_SetIsHTMLDDA(JSContext* ctx, JSValue obj);
 

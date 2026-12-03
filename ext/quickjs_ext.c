@@ -22,3 +22,12 @@ JS_EXTERN const char *JS_DupCString(JSContext *ctx, const char *ptr)
         JS_DupValue(ctx, JS_MKPTR(JS_TAG_STRING, (JSString *)ptr - 1));
     return ptr;
 }
+
+/*
+ * Makes the next interrupt check of `ctx` call the interrupt handler (they otherwise come once in
+ * JS_INTERRUPT_COUNTER_INIT back branches and calls).
+ */
+JS_EXTERN void JS_RequestInterruptPoll(JSContext *ctx)
+{
+    ctx->interrupt_counter = 0;
+}

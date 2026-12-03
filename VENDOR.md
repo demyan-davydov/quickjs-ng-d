@@ -9,7 +9,10 @@
   `ext/quickjs_ext.c`, which `#include`s it unchanged and adds our extensions.
 - Vendored sources are NOT patched. Extensions (`ext/quickjs_ext.c`, bound in `c_api.d`):
   `JS_DupCString` (adds a reference to a string from `JS_ToCStringLen*`; mirrors `js_free_cstring`).
-  On update, check that `js_free_cstring` still computes the string as `(JSString *)ptr - 1`.
+  `JS_RequestInterruptPoll` (zeroes `JSContext.interrupt_counter`, so the next check calls the
+  interrupt handler).
+  On update, check that `js_free_cstring` still computes the string as `(JSString *)ptr - 1`, and
+  that `js_poll_interrupts` resets the counter before it calls the handler.
 - Defines/flags (from upstream CMake): `-std=gnu11 -funsigned-char -DQUICKJS_NG_BUILD -D_GNU_SOURCE`.
 - To update: replace the directory, bump `quickjs_ng.constants` version constants, re-diff
   `quickjs.h` against `source/quickjs_ng/{types,constants,c_api}.d`, run `dub test`.

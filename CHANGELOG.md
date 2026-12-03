@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 (bundles QuickJS-NG v0.18.0)
+
+- New extension `JS_RequestInterruptPoll(ctx)` (`c_api`): makes the next interrupt check call the
+  handler. A handler that returns true calls it to keep the interrupt: the `Promise` constructor
+  turns the interrupt of its executor into a rejection, and a loop of such promises never ended.
+
 ## 0.2.0 (bundles QuickJS-NG v0.18.0)
 
 Focus: no hidden GC allocations, a `nothrow @nogc` core, `@safe`, and faster native calls.
